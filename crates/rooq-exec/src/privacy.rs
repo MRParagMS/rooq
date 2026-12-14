@@ -591,7 +591,10 @@ fn scrub_detail(detail: &str, table: Option<&str>, metas: &[&'static EntityMeta]
         .filter(|m| Some(m.table) == table)
         .collect();
     let scope = if named.is_empty() { &candidates } else { &named };
-    let table_personal = scope.iter().any(|m| m.columns.iter().any(personal));
+    // A table PostgreSQL names that isn't one of ours (a cascade target, a
+    // partition, a referencing table) has unknown columns: fail closed.
+    let unknown_table = table.is_some() && named.is_empty();
+    let table_personal = unknown_table || scope.iter().any(|m| m.columns.iter().any(personal));
 
     if let Some(rest) = detail.strip_prefix("Key (") {
         let Some((cols, values)) = split_key(rest) else {
@@ -599,9 +602,10 @@ fn scrub_detail(detail: &str, table: Option<&str>, metas: &[&'static EntityMeta]
         };
         // The key columns may belong to another table than the one named
         // (`… is still referenced from table …`), so check every candidate.
-        let personal_key = key_identifiers(cols)
-            .iter()
-            .any(|id| candidates.iter().any(|m| personal_name(m, id)));
+        let personal_key = unknown_table
+            || key_identifiers(cols)
+                .iter()
+                .any(|id| candidates.iter().any(|m| personal_name(m, id)));
         return personal_key.then(|| redact_key(cols, values));
     }
     if detail.starts_with("Failing row contains (") {
@@ -719,17 +723,35 @@ fn words(s: &str) -> impl Iterator<Item = String> + '_ {
 
 /// `Key (cols)=([redacted])` plus the explanation PostgreSQL gave, without
 /// any values.
+///
+/// The explanation is kept only when it has exactly one of PostgreSQL's
+/// forms (` already exists.`, ` is not present in table "t".`,
+/// ` is still referenced from table "t".`); a value can contain those words,
+/// so the last occurrence is taken and the rest must match the form in full.
+/// Anything else is dropped.
 fn redact_key(cols: &str, values: &str) -> String {
     let conflict = format!(") conflicts with existing key ({cols})=(");
     if values.contains(&conflict) {
         return format!("Key ({cols})=([redacted]) conflicts with existing key ({cols})=([redacted]).");
     }
-    for marker in [") already exists", ") is not present in table ", ") is still referenced from table "] {
-        if let Some(i) = values.rfind(marker) {
-            return format!("Key ({cols})=([redacted]){}", &values[i + 1..]);
-        }
+    let tail = [") already exists.", ") is not present in table \"", ") is still referenced from table \""]
+        .iter()
+        .filter_map(|m| values.rfind(m).map(|i| (i, *m)))
+        .max_by_key(|(i, _)| *i)
+        .map(|(i, m)| (&values[i + 1..], &m[1..]))
+        .filter(|(tail, marker)| match marker.strip_suffix('"') {
+            None => tail == marker,
+            Some(prefix) => tail
+                .strip_prefix(prefix)
+                .and_then(|t| t.strip_prefix('"'))
+                .and_then(|t| t.strip_suffix("\"."))
+                .is_some_and(|name| !name.is_empty() && !name.contains('"')),
+        })
+        .map(|(tail, _)| tail);
+    match tail {
+        Some(tail) => format!("Key ({cols})=([redacted]){tail}"),
+        None => format!("Key ({cols})=([redacted])"),
     }
-    format!("Key ({cols})=([redacted])")
 }
 
 #[doc(hidden)]
@@ -942,6 +964,41 @@ mod scrub_tests {
             )
             .as_deref(),
             Some("Key (email)=([redacted]) conflicts with existing key (email)=([redacted]).")
+        );
+    }
+
+    #[test]
+    fn marker_text_inside_a_value_is_not_kept() {
+        let out = scrub(
+            r#"Key (invitee_email)=(x) already exists. ada@example.com) is not present in table "users"."#,
+            "invites",
+            &[&INVITES],
+        )
+        .unwrap();
+        assert_eq!(out, r#"Key (invitee_email)=([redacted]) is not present in table "users"."#);
+        let out = scrub(
+            r#"Key (email)=(ada) is not present in table "x". ada@example.com) already exists."#,
+            "users",
+            &[&USERS],
+        )
+        .unwrap();
+        assert_eq!(out, "Key (email)=([redacted]) already exists.");
+        // A tail that doesn't have PostgreSQL's exact form is dropped.
+        let out = scrub("Key (email)=(ada) already exists. secret", "users", &[&USERS]).unwrap();
+        assert_eq!(out, "Key (email)=([redacted])");
+        assert!(!out.contains("secret"));
+    }
+
+    #[test]
+    fn table_outside_the_entities_fails_closed() {
+        // A cascade target or partition: its columns are unknown.
+        assert_eq!(
+            scrub("Key (nickname)=(ada) already exists.", "user_profiles", &[&USERS]).as_deref(),
+            Some("Key (nickname)=([redacted]) already exists.")
+        );
+        assert_eq!(
+            scrub("Failing row contains (1, rust).", "tags_p0", &[&TAGS]).as_deref(),
+            Some("Failing row contains ([redacted]).")
         );
     }
 

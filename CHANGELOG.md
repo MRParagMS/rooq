@@ -7,6 +7,18 @@ release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.1-dev.3] - 2026-12-14
+
+### Security
+
+- Completes the error-redaction fix of 0.0.1-dev.2:
+  - An error that names a table outside the entity, such as a soft-delete cascade target, a
+    partition or a table whose rows block a delete, is redacted, because that table's columns
+    are unknown.
+  - Text after the redacted key is kept only when it has exactly the form PostgreSQL writes
+    (` already exists.`, ` is not present in table "t".`, ` is still referenced from table "t".`).
+    A value containing those words could leak part of itself into the detail before.
+
 ## [0.0.1-dev.2] - 2026-12-14
 
 ### Security
@@ -67,6 +79,7 @@ First development release.
 - `rooq` (the crate applications depend on), `rooq-types`, `rooq-dsl`, `rooq-core`,
   `rooq-exec`, `rooq-schema`, `rooq-migrate`, `rooq-entity` and `rooq-codegen`.
 
-[Unreleased]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.2...HEAD
+[Unreleased]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.3...HEAD
+[0.0.1-dev.3]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.2...v0.0.1-dev.3
 [0.0.1-dev.2]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.1...v0.0.1-dev.2
 [0.0.1-dev.1]: https://github.com/MRParagMS/rooq/releases/tag/v0.0.1-dev.1

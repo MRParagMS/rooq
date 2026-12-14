@@ -27,7 +27,7 @@ delete rows. Each step links to the guide that covers it in depth.
 ## Add Rooq to your crate
 
 ```text
-cargo add rooq@0.0.1-dev.2
+cargo add rooq@0.0.1-dev.3
 cargo add tokio --features macros,rt-multi-thread
 ```
 
@@ -35,7 +35,7 @@ That gives a `Cargo.toml` like this:
 
 ```toml
 [dependencies]
-rooq = "0.0.1-dev.2"
+rooq = "0.0.1-dev.3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 

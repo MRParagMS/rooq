@@ -84,10 +84,12 @@ upserts, saves and links) when:
 - the key names a `pii` or `encrypted` column anywhere, also inside an expression such as
   `lower(email)`, or a foreign-key column that references one;
 - the detail lists a whole row (`Failing row contains …`) of a table with personal columns;
-- the detail can't be parsed, and the table has personal columns (Rooq fails closed).
+- the detail names a table outside the entity, its join and element-collection tables and the
+  entities its foreign keys point at: a cascade target, a partition, or a table whose rows block
+  a delete (its columns are unknown, so Rooq fails closed);
+- the detail can't be parsed, and the table has personal columns (Rooq fails closed again).
 
-Join and element-collection tables count as part of their entity. Details about tables without
-personal columns are kept unchanged. Helpers such as `is_unique_violation` still work on a
+Details about the entity's own tables, when they have no personal columns, are kept unchanged. Helpers such as `is_unique_violation` still work on a
 redacted error:
 
 ```rust,ignore
