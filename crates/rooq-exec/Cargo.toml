@@ -1,0 +1,33 @@
+[package]
+name = "rooq-exec"
+description = "Rooq execution: DslContext, SELECT/UPDATE/DELETE statements, records, relation loading and operations"
+readme = "README.md"
+keywords = ["postgresql", "orm", "async", "database", "rooq"]
+categories = ["database", "asynchronous"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rooq-types = { workspace = true }
+rooq-dsl = { workspace = true }
+rooq-core = { workspace = true }
+tokio = { workspace = true }
+tokio-postgres = { workspace = true }
+postgres-types = { workspace = true }
+deadpool-postgres = { workspace = true }
+bytes = { workspace = true }
+rust_decimal = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# Documentation examples only; path-only, so `cargo publish` drops them.
+rooq = { path = "../rooq" }
+rooq-doc-schema = { path = "../rooq-doc-schema" }
+tokio = { workspace = true }

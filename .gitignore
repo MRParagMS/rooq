@@ -1,0 +1,8 @@
+target/
+.claude/
+**/*.rs.bk
+
+# Local only: the design document and the example crate
+ROOQ_ENTITY_FIRST_DESIGN.md
+examples/*
+!examples/.gitkeep

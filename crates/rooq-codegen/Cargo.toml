@@ -1,0 +1,18 @@
+[package]
+name = "rooq-codegen"
+description = "Rooq database-first generator: writes #[derive(Entity)] sources from a PostgreSQL database"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["postgresql", "codegen", "orm", "cli", "rooq"]
+categories = ["command-line-utilities", "database", "development-tools"]
+
+[[bin]]
+name = "rooq-codegen"
+path = "src/main.rs"
+
+[dependencies]
+rooq = { workspace = true, features = ["cli"] }

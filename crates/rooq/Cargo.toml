@@ -1,0 +1,39 @@
+[package]
+name = "rooq"
+description = "Entity-first PostgreSQL toolkit: typed DSL, records and generated SQL migrations from Rust structs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["postgresql", "orm", "sql", "migration", "database"]
+categories = ["database", "asynchronous"]
+
+[features]
+default = ["cli"]
+## The `rooq::cli::run::<AppSchema>()` migration CLI.
+cli = ["dep:clap", "dep:rooq-migrate", "dep:toml", "dep:serde"]
+## `ctx.sync_schema::<S>(SyncPolicy::AdditiveOnly)` for local prototyping.
+dev-sync = ["cli"]
+
+[dependencies]
+rooq-exec = { workspace = true }
+rooq-entity = { workspace = true }
+rooq-schema = { workspace = true }
+rooq-migrate = { workspace = true, optional = true }
+tokio = { workspace = true }
+tokio-postgres = { workspace = true }
+postgres-types = { workspace = true }
+rust_decimal = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+serde_json = { workspace = true }
+clap = { workspace = true, optional = true }
+toml = { version = "0.8", optional = true }
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Documentation examples only; path-only, so `cargo publish` drops them.
+rooq-doc-schema = { path = "../rooq-doc-schema" }
+tokio = { workspace = true }

@@ -1,0 +1,51 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/rooq-types",
+    "crates/rooq-dsl",
+    "crates/rooq-core",
+    "crates/rooq-exec",
+    "crates/rooq-entity",
+    "crates/rooq-schema",
+    "crates/rooq-migrate",
+    "crates/rooq",
+    "crates/rooq-codegen",
+    "crates/rooq-doc-schema",
+    "examples/*",
+]
+
+[workspace.package]
+version = "0.0.1-dev.1"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/MRParagMS/rooq"
+
+[workspace.dependencies]
+rooq-types = { path = "crates/rooq-types", version = "0.0.1-dev.1" }
+rooq-dsl = { path = "crates/rooq-dsl", version = "0.0.1-dev.1" }
+rooq-core = { path = "crates/rooq-core", version = "0.0.1-dev.1" }
+rooq-exec = { path = "crates/rooq-exec", version = "0.0.1-dev.1" }
+rooq-entity = { path = "crates/rooq-entity", version = "0.0.1-dev.1" }
+rooq-schema = { path = "crates/rooq-schema", version = "0.0.1-dev.1" }
+rooq-migrate = { path = "crates/rooq-migrate", version = "0.0.1-dev.1" }
+rooq = { path = "crates/rooq", version = "0.0.1-dev.1" }
+
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
+postgres-types = { version = "0.2", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
+deadpool-postgres = "0.14"
+bytes = "1"
+rust_decimal = { version = "1", features = ["db-tokio-postgres", "serde-with-str"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["serde", "v4", "v7"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+clap = { version = "4", features = ["derive", "env"] }
+sha2 = "0.10"
+syn = { version = "2", features = ["full", "extra-traits"] }
+quote = "1"
+proc-macro2 = "1"
+heck = "0.5"
+trybuild = "1"

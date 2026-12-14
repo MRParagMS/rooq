@@ -1,0 +1,28 @@
+[package]
+name = "rooq-dsl"
+description = "Rooq expression DSL: typed columns, fields, conditions, functions and SQL rendering"
+readme = "README.md"
+keywords = ["postgresql", "sql", "query-builder", "dsl", "rooq"]
+categories = ["database"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rooq-types = { workspace = true }
+tokio-postgres = { workspace = true }
+postgres-types = { workspace = true }
+bytes = { workspace = true }
+rust_decimal = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+# Documentation examples only; path-only, so `cargo publish` drops them.
+rooq = { path = "../rooq" }
+rooq-doc-schema = { path = "../rooq-doc-schema" }
+tokio = { workspace = true }
