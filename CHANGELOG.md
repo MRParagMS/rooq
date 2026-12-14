@@ -7,6 +7,26 @@ release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.1-dev.2] - 2026-12-14
+
+### Security
+
+- Personal data is removed from database error details on every write. Before, values of `pii`
+  and `encrypted` columns could appear in errors when:
+  - a unique index used an expression such as `lower(email)`;
+  - the violation was on a join or element-collection table, or on a foreign key referencing a
+    personal column;
+  - the detail listed a whole row (`Failing row contains …`, from CHECK and NOT NULL
+    violations);
+  - the detail had an unexpected form (Rooq now redacts it when the table has personal columns);
+  - the statement was `ctx.update(…)`, `ctx.delete_from(…)`, `delete_by_pk`, `restore` or a hard
+    delete, which didn't scrub errors at all.
+
+### Changed
+
+- `ctx.update(…)` reports a new value pointing at a missing row as `Error::ReferenceNotFound`,
+  like `insert_new`, `store` and `update_by_pk`.
+
 ## [0.0.1-dev.1] - 2026-12-14
 
 First development release.
@@ -47,5 +67,6 @@ First development release.
 - `rooq` (the crate applications depend on), `rooq-types`, `rooq-dsl`, `rooq-core`,
   `rooq-exec`, `rooq-schema`, `rooq-migrate`, `rooq-entity` and `rooq-codegen`.
 
-[Unreleased]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.1...HEAD
+[Unreleased]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.2...HEAD
+[0.0.1-dev.2]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.1...v0.0.1-dev.2
 [0.0.1-dev.1]: https://github.com/MRParagMS/rooq/releases/tag/v0.0.1-dev.1

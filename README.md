@@ -100,7 +100,7 @@ async fn demo(ctx: DslContext) -> rooq::Result<()> {
 
 ```toml
 [dependencies]
-rooq = "0.0.1-dev.1"
+rooq = "0.0.1-dev.2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -189,16 +189,16 @@ Applications depend on `rooq` only; it re-exports everything below.
 | [`rooq-exec`](https://crates.io/crates/rooq-exec) | Execution: `DslContext`, statements, records, relation loading, operational features |
 | [`rooq-schema`](https://crates.io/crates/rooq-schema) | Schema model, DDL renderer, catalog introspection, diff engine, entity generator |
 | [`rooq-migrate`](https://crates.io/crates/rooq-migrate) | Migration files, shadow databases, the diff pipeline, the runner, lints |
-| [`rooq-codegen`](https://crates.io/crates/rooq-codegen) | The standalone database-first generator: `cargo install rooq-codegen --version 0.0.1-dev.1` |
+| [`rooq-codegen`](https://crates.io/crates/rooq-codegen) | The standalone database-first generator: `cargo install rooq-codegen --version 0.0.1-dev.2` |
 
 ## Project status
 
-Rooq is in early development (`0.0.1-dev.1`). The API may change in any release until 1.0, and
+Rooq is in early development (`0.0.1-dev.2`). The API may change in any release until 1.0, and
 every release is described in the [changelog](CHANGELOG.md). Each guide ends with the known
 limitations of the features it covers. Depend on an exact development version:
 
 ```toml
-rooq = "=0.0.1-dev.1"
+rooq = "=0.0.1-dev.2"
 ```
 
 ## Contributing

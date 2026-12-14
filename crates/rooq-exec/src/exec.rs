@@ -1220,7 +1220,8 @@ impl DslContext {
         let (cond, params) = Self::key_condition::<E<T>>(&key, 1);
         let rows = self
             .set_deleted_rows(E::<T>::META, true, &cond, &params)
-            .await?;
+            .await
+            .map_err(|e| crate::privacy::reference_error(e, &[E::<T>::META]))?;
         Ok(rows.len() as u64)
     }
 
@@ -1265,7 +1266,11 @@ impl DslContext {
         let key = key.into();
         let (cond, params) = Self::key_condition::<E<T>>(&key, 1);
         if meta.archive {
-            return Ok(self.unarchive_rows(meta, &cond, &params).await?.len() as u64);
+            return Ok(self
+                .unarchive_rows(meta, &cond, &params)
+                .await
+                .map_err(|e| crate::privacy::reference_error(e, &[meta]))?
+                .len() as u64);
         }
         if meta.soft_delete.is_none() {
             return Err(Error::Unsupported(format!(
@@ -1273,7 +1278,10 @@ impl DslContext {
                 meta.rust_name
             )));
         }
-        let rows = self.set_deleted_rows(meta, false, &cond, &params).await?;
+        let rows = self
+            .set_deleted_rows(meta, false, &cond, &params)
+            .await
+            .map_err(|e| crate::privacy::reference_error(e, &[meta]))?;
         Ok(rows.len() as u64)
     }
 
@@ -1324,7 +1332,11 @@ impl DslContext {
             returning: None,
         }
         .sql();
-        self.writer(meta).await?.execute(&sql, &params).await
+        self.writer(meta)
+            .await?
+            .execute(&sql, &params)
+            .await
+            .map_err(|e| crate::privacy::reference_error(e, &[meta]))
     }
 
     /// Inserts one row and returns it as a record, with every default,

@@ -5,7 +5,7 @@ catalog and writes `#[derive(Entity)]` structs, the `schema!` registry, relation
 routine wrappers.
 
 ```text
-cargo install rooq-codegen --version 0.0.1-dev.1
+cargo install rooq-codegen --version 0.0.1-dev.2
 
 rooq-codegen --database-url postgres://user@host/db --out src/db                 # scaffold once
 rooq-codegen --database-url postgres://user@host/db --out src/db --mode managed  # regenerate on every change

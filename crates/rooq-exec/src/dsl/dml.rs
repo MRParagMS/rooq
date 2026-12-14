@@ -193,7 +193,9 @@ impl<T: Table> Update<T> {
     ///
     /// # Errors
     ///
-    /// As for [`render`](Self::render); database errors.
+    /// As for [`render`](Self::render); database errors. A new value that
+    /// points at a row that doesn't exist is `Error::ReferenceNotFound`, and
+    /// personal data is removed from error details (`Error::Redacted`).
     ///
     /// # Examples
     ///
@@ -214,10 +216,12 @@ impl<T: Table> Update<T> {
     pub async fn execute(&self) -> Result<u64> {
         let (sql, binds) = self.render()?;
         let ctx = self.ctx.as_ref().ok_or(Error::NoContext)?;
-        ctx.writer(<T::Entity as crate::entity::Entity>::META)
+        let meta = <T::Entity as crate::entity::Entity>::META;
+        ctx.writer(meta)
             .await?
             .execute_binds(&sql, &binds)
             .await
+            .map_err(|e| crate::privacy::reference_error(e, &[meta]))
     }
 }
 
@@ -316,7 +320,8 @@ impl<T: Table> Delete<T> {
     /// # Errors
     ///
     /// As for [`render`](Self::render); database errors, such as a foreign
-    /// key that still references a deleted row.
+    /// key that still references a deleted row. Personal data is removed from
+    /// error details (`Error::Redacted`).
     ///
     /// # Examples
     ///
@@ -331,9 +336,11 @@ impl<T: Table> Delete<T> {
     pub async fn execute(&self) -> Result<u64> {
         let (sql, binds) = self.render()?;
         let ctx = self.ctx.as_ref().ok_or(Error::NoContext)?;
-        ctx.writer(<T::Entity as crate::entity::Entity>::META)
+        let meta = <T::Entity as crate::entity::Entity>::META;
+        ctx.writer(meta)
             .await?
             .execute_binds(&sql, &binds)
             .await
+            .map_err(|e| crate::privacy::reference_error(e, &[meta]))
     }
 }

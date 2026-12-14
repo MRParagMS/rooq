@@ -585,8 +585,8 @@ match ctx.insert_new(new).await {
 ```
 
 A foreign-key violation on insert or update through `insert_new`, `insert_all`, `store`,
-`update_by_pk`, `save`, upserts and links becomes `ReferenceNotFound`, naming the referenced entity
-and the constraint. A `DELETE` blocked by referencing rows stays an `Error::Db` with SQLSTATE
+`update_by_pk`, `ctx.update(…)`, `save`, upserts and links becomes `ReferenceNotFound`, naming the
+referenced entity and the constraint. A `DELETE` blocked by referencing rows stays an `Error::Db` with SQLSTATE
 `23503`.
 
 ```rust,ignore

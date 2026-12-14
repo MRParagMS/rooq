@@ -73,12 +73,22 @@ Customer { id: 1, display_name: "Ada", email: "[redacted]", phone: "[redacted]",
 The generated insert and patch types (`NewCustomer`, `CustomerPatch`) always have a redacting
 `Debug`, with or without `#[rooq(debug)]`.
 
-**Errors.** PostgreSQL repeats the offending value in the DETAIL of a constraint violation
-(`Key (email)=(ada@example.com) already exists.`). When the columns named there are `pii` or
-`encrypted`, Rooq replaces the error with
+**Errors.** PostgreSQL copies row values into the DETAIL of a constraint violation
+(`Key (email)=(ada@example.com) already exists.`, `Failing row contains (…)`). Rooq replaces such
+an error with
 [`Error::Redacted`](https://docs.rs/rooq/latest/rooq/enum.Error.html#variant.Redacted), which keeps
 the SQLSTATE, constraint name and message but shows `Key (email)=([redacted]) already exists.`
-Helpers such as `is_unique_violation` still work on it:
+This applies to every write (inserts, updates including `ctx.update(…)`, deletes, restores,
+upserts, saves and links) when:
+
+- the key names a `pii` or `encrypted` column anywhere, also inside an expression such as
+  `lower(email)`, or a foreign-key column that references one;
+- the detail lists a whole row (`Failing row contains …`) of a table with personal columns;
+- the detail can't be parsed, and the table has personal columns (Rooq fails closed).
+
+Join and element-collection tables count as part of their entity. Details about tables without
+personal columns are kept unchanged. Helpers such as `is_unique_violation` still work on a
+redacted error:
 
 ```rust,ignore
 let result = ctx
@@ -707,5 +717,6 @@ Isolation holds only if the application's role can't bypass it: connect as the `
 - `StaticKeys` keeps per-subject keys in memory only, and `EnvKeys` doesn't support them; use
   `TableKeys` or your own provider for per-subject keys in production.
 - `rooq rotate-keys` uses `EnvKeys`; other providers rotate through `DslContext::rotate_keys`.
-- Error redaction applies to constraint-violation details of the form `Key (…)=(…)` on tables of
-  the schema; values you put into your own error messages are your responsibility.
+- Error redaction covers the DETAIL of database errors raised by Rooq's write operations. Errors
+  from raw SQL you run yourself, and values you put into your own error messages, are your
+  responsibility.
