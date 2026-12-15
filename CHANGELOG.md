@@ -7,6 +7,36 @@ release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.1-dev.5] - 2026-12-15
+
+### Performance
+
+- A statement on a context with settings (tenant, actor, workload class, trace id) took four to
+  five network round trips: `BEGIN`, an unprepared `set_config` (parsed every time), the statement
+  and `COMMIT`. They now go out pipelined in one round trip, with `set_config` prepared once per
+  connection. Explicit transactions send `BEGIN` and their settings together.
+- `insert_all`, batch saves and upserts of several rows bind one array per column
+  (`INSERT … SELECT * FROM unnest(…)`), so every batch size uses the same prepared statement. Before,
+  each row count was a new statement: one more round trip to prepare it, and one more statement kept
+  on the connection and its server process for good.
+- `Metrics` finds a series with borrowed keys: a query allocates only when it starts a new series.
+- Statement tags (`/* rooq:op=…,src=… */`) are rendered once per context instead of once per
+  statement, and schema-per-tenant mapping skips statements that name no tenant schema.
+
+### Added
+
+- `ConnectOptions` and `DslContext::connect_with`: pool size, checkout, create and recycle timeouts,
+  and the per-connection statement cache limit.
+
+### Changed
+
+- Checkouts give up after 30 s by default (`ConnectOptions::wait_timeout`) with a retryable
+  `Error::Pool`, instead of waiting forever while the pool is exhausted or the server is down.
+  Opening a connection gives up after 10 s, recycling one after 5 s.
+- Each connection keeps at most 1024 prepared statements (`ConnectOptions::statement_cache`); past
+  that, its cache is cleared and refills with the statements in use
+  (`rooq.pool.statement_cache_cleared`).
+
 ## [0.0.1-dev.4] - 2026-12-15
 
 ### Added
@@ -103,7 +133,8 @@ First development release.
 - `rooq` (the crate applications depend on), `rooq-types`, `rooq-dsl`, `rooq-core`,
   `rooq-exec`, `rooq-schema`, `rooq-migrate`, `rooq-entity` and `rooq-codegen`.
 
-[Unreleased]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.4...HEAD
+[Unreleased]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.5...HEAD
+[0.0.1-dev.5]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.4...v0.0.1-dev.5
 [0.0.1-dev.4]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.3...v0.0.1-dev.4
 [0.0.1-dev.3]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.2...v0.0.1-dev.3
 [0.0.1-dev.2]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.1...v0.0.1-dev.2

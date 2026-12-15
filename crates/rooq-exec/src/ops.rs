@@ -651,6 +651,7 @@ impl DslContext {
         let mut c = self.clone();
         c.label = Some(crate::dsl::sanitize_label(label).into());
         c.src = Some(std::panic::Location::caller());
+        c.refresh_tag();
         c
     }
 
@@ -671,6 +672,7 @@ impl DslContext {
     pub fn here(&self) -> DslContext {
         let mut c = self.clone();
         c.src = Some(std::panic::Location::caller());
+        c.refresh_tag();
         c
     }
 

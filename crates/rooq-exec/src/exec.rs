@@ -20,10 +20,10 @@
 
 use std::sync::Arc;
 
-use deadpool_postgres::{Manager, ManagerConfig, Object, Pool, RecyclingMethod};
+use deadpool_postgres::{Object, Pool};
 use postgres_types::ToSql;
 use tokio::sync::Mutex;
-use tokio_postgres::{NoTls, Row};
+use tokio_postgres::Row;
 use tracing::Instrument;
 
 use crate::dsl::{Bind, Delete, Select, SelectFrom, SelectList, Table, Update};
@@ -109,6 +109,10 @@ pub struct DslContext {
     pub(crate) observe: Option<Arc<crate::observe::Observe>>,
     /// What logs and spans carry, and the slow thresholds.
     pub(crate) logging: Arc<crate::logging::LogConfig>,
+    /// The most prepared statements a connection keeps.
+    pub(crate) stmt_cache_limit: usize,
+    /// `/* rooq:op=…,src=… */`, rendered once when the label or call site is set.
+    pub(crate) tag: Option<Arc<str>>,
     /// This context runs on a replica pool, for observers.
     pub(crate) on_replica_pool: bool,
     /// The call site captured by `labeled` / `here` (`#[track_caller]`).
@@ -171,6 +175,8 @@ impl DslContext {
             inflight: Arc::default(),
             observe: None,
             logging: Arc::default(),
+            stmt_cache_limit: crate::connect::STATEMENT_CACHE,
+            tag: None,
             on_replica_pool: false,
             src: None,
             schema_map: Arc::default(),
@@ -250,13 +256,15 @@ impl DslContext {
         &self.settings
     }
 
-    /// `SELECT set_config($1, $2, true), …` on `client` (inside a transaction).
-    async fn set_on(client: &tokio_postgres::Client, settings: &[(String, String)]) -> Result<()> {
-        if settings.is_empty() {
-            return Ok(());
-        }
+    /// The prepared `SELECT set_config($1, $2, true), …` for `settings`, and
+    /// its parameters. The statement depends only on the number of settings,
+    /// so it comes from the connection's statement cache after the first use.
+    async fn set_config_stmt<'s>(
+        client: &deadpool_postgres::ClientWrapper,
+        settings: &'s [(String, String)],
+    ) -> std::result::Result<(tokio_postgres::Statement, Vec<&'s (dyn ToSql + Sync)>), tokio_postgres::Error> {
         let mut sql = String::from("SELECT ");
-        let mut params: Vec<&(dyn ToSql + Sync)> = Vec::new();
+        let mut params: Vec<&(dyn ToSql + Sync)> = Vec::with_capacity(settings.len() * 2);
         for (i, (n, v)) in settings.iter().enumerate() {
             if i > 0 {
                 sql.push_str(", ");
@@ -265,47 +273,60 @@ impl DslContext {
             params.push(n);
             params.push(v);
         }
-        client.query(&sql, &params).await?;
+        Ok((client.prepare_cached(&sql).await?, params))
+    }
+
+    /// `BEGIN` and the settings, pipelined: one round trip. Rolls back when a
+    /// setting is refused.
+    async fn begin_with(client: &deadpool_postgres::ClientWrapper, settings: &[(String, String)]) -> Result<()> {
+        if settings.is_empty() {
+            return Ok(client.batch_execute("BEGIN").await?);
+        }
+        let (stmt, params) = Self::set_config_stmt(client, settings).await?;
+        let (begin, set) = crate::runtime::join2(client.batch_execute("BEGIN"), client.query(&stmt, &params)).await;
+        begin?;
+        if let Err(e) = set {
+            let _ = client.batch_execute("ROLLBACK").await;
+            return Err(e.into());
+        }
         Ok(())
     }
 
-    async fn apply_settings(&self) -> Result<()> {
-        match &self.exec {
-            Executor::Tx { conn, .. } => {
-                let guard = conn.lock().await;
-                Self::set_on(&guard, &self.settings).await
-            }
-            Executor::Pool(_) => Ok(()),
-        }
-    }
-
-    /// One statement in its own transaction, so transaction-local settings apply.
+    /// One statement in its own transaction, so transaction-local settings
+    /// apply.
+    ///
+    /// `BEGIN`, the settings, the statement and `COMMIT` go out pipelined, in
+    /// one round trip instead of four or five. The statement is prepared
+    /// first, so nothing between `BEGIN` and `COMMIT` waits for an answer and
+    /// the statement can't run after `COMMIT`. When a step fails, the server
+    /// refuses the rest of the transaction and `COMMIT` rolls it back; the
+    /// first error is returned.
     async fn in_settings_tx<R>(
         &self,
         pool: &Pool,
+        sql: &str,
         f: impl AsyncFnOnce(
             &deadpool_postgres::ClientWrapper,
+            &tokio_postgres::Statement,
         ) -> std::result::Result<R, tokio_postgres::Error>,
     ) -> Result<R> {
         let call = crate::runtime::PooledCall::new(self.checkout(pool).await?, &self.inflight);
         let conn = call.client();
         let r = async {
-            conn.batch_execute("BEGIN").await?;
-            let r = async {
-                Self::set_on(conn, &self.settings).await?;
-                Ok::<R, Error>(f(conn).await?)
-            }
+            let stmt = self.prep(conn, sql).await?;
+            let (set_stmt, params) = Self::set_config_stmt(conn, &self.settings).await?;
+            let (begin, set, r, commit) = crate::runtime::join4(
+                conn.batch_execute("BEGIN"),
+                conn.query(&set_stmt, &params),
+                f(conn, &stmt),
+                conn.batch_execute("COMMIT"),
+            )
             .await;
-            match r {
-                Ok(v) => {
-                    conn.batch_execute("COMMIT").await?;
-                    Ok(v)
-                }
-                Err(e) => {
-                    let _ = conn.batch_execute("ROLLBACK").await;
-                    Err(e)
-                }
-            }
+            begin?;
+            set?;
+            let v = r?;
+            commit?;
+            Ok(v)
         }
         .await;
         call.finish();
@@ -394,32 +415,19 @@ impl DslContext {
                 .flat_map(warm_statements)
                 .collect(),
         );
-        let config: tokio_postgres::Config = url.parse()?;
-        let manager = Manager::from_config(
-            config,
-            NoTls,
-            ManagerConfig {
-                recycling_method: RecyclingMethod::Fast,
-            },
-        );
-        let pool = Pool::builder(manager)
-            .max_size(max_size)
-            .post_create(deadpool_postgres::Hook::async_fn(move |client, _| {
-                let stmts = stmts.clone();
-                Box::pin(async move {
-                    let prepared = stmts.iter().map(|s| client.prepare_cached(s));
-                    for r in futures_join(prepared).await {
-                        r.map_err(deadpool_postgres::HookError::Backend)?;
-                    }
-                    Ok(())
-                })
-            }))
-            .build()
-            .map_err(|e| Error::Pool(e.to_string()))?;
-        Ok(DslContext {
-            url: Some(url.into()),
-            ..Self::new(pool)
-        })
+        let options = crate::connect::ConnectOptions::new().max_size(max_size);
+        let hook = deadpool_postgres::Hook::async_fn(move |client, _| {
+            let stmts = stmts.clone();
+            Box::pin(async move {
+                let prepared = stmts.iter().map(|s| client.prepare_cached(s));
+                for r in futures_join(prepared).await {
+                    r.map_err(deadpool_postgres::HookError::Backend)?;
+                }
+                Ok(())
+            })
+        });
+        let pool = crate::connect::build_pool(url, &options, Some(hook))?;
+        Ok(Self::from_parts(pool, url, &options))
     }
 
     /// Creates a context with a pool of up to `max_size` connections for a
@@ -441,22 +449,7 @@ impl DslContext {
     /// # Ok::<(), rooq::Error>(())
     /// ```
     pub fn connect_with_size(url: &str, max_size: usize) -> Result<Self> {
-        let config: tokio_postgres::Config = url.parse()?;
-        let manager = Manager::from_config(
-            config,
-            NoTls,
-            ManagerConfig {
-                recycling_method: RecyclingMethod::Fast,
-            },
-        );
-        let pool = Pool::builder(manager)
-            .max_size(max_size)
-            .build()
-            .map_err(|e| Error::Pool(e.to_string()))?;
-        Ok(DslContext {
-            url: Some(url.into()),
-            ..Self::new(pool)
-        })
+        Self::connect_with(url, crate::connect::ConnectOptions::new().max_size(max_size))
     }
 
     async fn pooled(pool: &Pool) -> Result<Object> {
@@ -484,15 +477,21 @@ impl DslContext {
         c: &deadpool_postgres::ClientWrapper,
         sql: &str,
     ) -> std::result::Result<tokio_postgres::Statement, tokio_postgres::Error> {
-        match self.observer() {
-            None => c.prepare_cached(sql).await,
-            Some(o) => {
-                let before = c.statement_cache.size();
-                let st = c.prepare_cached(sql).await?;
-                o.on_statement_cache(c.statement_cache.size() == before);
-                Ok(st)
-            }
+        let before = c.statement_cache.size();
+        let st = c.prepare_cached(sql).await?;
+        let size = c.statement_cache.size();
+        if let Some(o) = self.observer() {
+            o.on_statement_cache(size == before);
         }
+        if size > self.stmt_cache_limit {
+            // Bounded: SQL built from data (labels, tenant schemas, IN lists)
+            // would otherwise grow this connection's cache, and its server
+            // process, forever. `st` stays valid; the hot statements come back
+            // on their next use.
+            c.statement_cache.clear();
+            crate::logging::statement_cache_cleared(size, self.stmt_cache_limit);
+        }
+        Ok(st)
     }
 
     /// `sql` with the context's tag comment (`/* rooq:op=…,src=… */`) and
@@ -500,24 +499,48 @@ impl DslContext {
     pub(crate) fn labeled_sql<'a>(&self, sql: &'a str) -> std::borrow::Cow<'a, str> {
         use std::borrow::Cow;
         let mut out: Cow<'a, str> = Cow::Borrowed(sql);
-        if !sql.starts_with("/*") && (self.label.is_some() || self.src.is_some()) {
-            let mut tag = Vec::new();
-            if let Some(l) = &self.label {
-                tag.push(format!("op={l}"));
-            }
-            if let Some(src) = self.src {
-                tag.push(format!(
-                    "src={}:{}",
-                    crate::dsl::sanitize_label(&src.file().replace('\\', "/")),
-                    src.line()
-                ));
-            }
-            out = Cow::Owned(format!("/* rooq:{} */ {sql}", tag.join(",")));
+        if let Some(tag) = &self.tag
+            && !sql.starts_with("/*")
+        {
+            let mut s = String::with_capacity(tag.len() + 1 + sql.len());
+            s.push_str(tag);
+            s.push(' ');
+            s.push_str(sql);
+            out = Cow::Owned(s);
         }
-        if !self.schema_map.is_empty() {
-            out = Cow::Owned(crate::runtime::map_schemas(&out, &self.schema_map));
+        if !self.schema_map.is_empty()
+            && let Cow::Owned(mapped) = crate::runtime::map_schemas_cow(&out, &self.schema_map)
+        {
+            out = Cow::Owned(mapped);
         }
         out
+    }
+
+    /// Renders [`tag`](Self::tag) from the label and call site; call after
+    /// changing either.
+    pub(crate) fn refresh_tag(&mut self) {
+        if self.label.is_none() && self.src.is_none() {
+            self.tag = None;
+            return;
+        }
+        let mut parts = Vec::new();
+        if let Some(l) = &self.label {
+            parts.push(format!("op={l}"));
+        }
+        if let Some(src) = self.src {
+            parts.push(format!(
+                "src={}:{}",
+                crate::dsl::sanitize_label(&src.file().replace('\\', "/")),
+                src.line()
+            ));
+        }
+        self.tag = Some(Arc::from(format!("/* rooq:{} */", parts.join(","))));
+    }
+
+    /// Records the URL a context was created from and its statement cache size.
+    pub(crate) fn set_origin(&mut self, url: Arc<str>, stmt_cache_limit: usize) {
+        self.url = Some(url);
+        self.stmt_cache_limit = stmt_cache_limit;
     }
 
     /// The transaction's durability state, inside a transaction.
@@ -644,11 +667,8 @@ impl DslContext {
         match &self.exec {
             Executor::Pool(pool) if !self.settings.is_empty() => {
                 // Settings are transaction-local: wrap the statement in one.
-                self.in_settings_tx(pool, async |c| {
-                    let stmt = self.prep(c, sql).await?;
-                    c.query(&stmt, params).await
-                })
-                .await
+                self.in_settings_tx(pool, sql, async |c, stmt| c.query(stmt, params).await)
+                    .await
             }
             Executor::Pool(pool) => {
                 let call = crate::runtime::PooledCall::new(self.checkout(pool).await?, &self.inflight);
@@ -737,11 +757,8 @@ impl DslContext {
     async fn execute_inner(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<u64> {
         match &self.exec {
             Executor::Pool(pool) if !self.settings.is_empty() => {
-                self.in_settings_tx(pool, async |c| {
-                    let stmt = self.prep(c, sql).await?;
-                    c.execute(&stmt, params).await
-                })
-                .await
+                self.in_settings_tx(pool, sql, async |c, stmt| c.execute(stmt, params).await)
+                    .await
             }
             Executor::Pool(pool) => {
                 let call = crate::runtime::PooledCall::new(self.checkout(pool).await?, &self.inflight);
@@ -962,6 +979,10 @@ impl DslContext {
     where
         F: AsyncFnOnce(DslContext) -> Result<T>,
     {
+        {
+            let guard = conn.lock().await;
+            Self::begin_with(&guard, &self.settings).await?;
+        }
         let ctx = DslContext {
             exec: Executor::Tx {
                 conn,
@@ -970,11 +991,6 @@ impl DslContext {
             },
             ..self.clone()
         };
-        ctx.batch_execute("BEGIN").await?;
-        if let Err(e) = ctx.apply_settings().await {
-            let _ = ctx.batch_execute("ROLLBACK").await;
-            return Err(e);
-        }
         match f(ctx.clone()).await {
             Ok(v) => match ctx.batch_execute("COMMIT").await {
                 Ok(()) => Ok(v),
@@ -1407,8 +1423,12 @@ impl DslContext {
     /// Inserts many rows in as few statements as possible (one per 60,000
     /// parameters) and returns them as records, in order.
     ///
-    /// Each statement is a multi-row `INSERT … VALUES (…), (…) RETURNING …`.
-    /// `Defaultable::Default` values render as `DEFAULT`.
+    /// Several rows are sent as one array per column
+    /// (`INSERT … SELECT * FROM unnest($1::t[], …) RETURNING …`), so the
+    /// statement is the same for any row count and is prepared once. A column
+    /// that is `Defaultable::Default` in every row is left out. When a column
+    /// is `Default` in some rows only, or has an array type, the rows go in a
+    /// multi-row `INSERT … VALUES (…), (…)` with `DEFAULT` slots instead.
     ///
     /// # Errors
     ///
@@ -1500,7 +1520,49 @@ impl DslContext {
             })
             .collect();
         for (part_no, part) in rows.chunks(chunk).enumerate() {
+            // Several rows bind one array per column (`SELECT * FROM unnest(…)`),
+            // so the statement is the same for every row count and is prepared
+            // once. VALUES lists would make each row count a new statement.
+            let base = part_no * chunk;
+            let vals: Vec<Vec<Option<&(dyn ToSql + Sync)>>> = part.iter().map(|r| r.values()).collect();
+            let slot = |ri: usize, ci: usize| -> Option<&(dyn ToSql + Sync)> {
+                match overrides.iter().find(|(o, _)| *o == cols[ci]) {
+                    Some((_, b)) => Some(b.as_ref() as &(dyn ToSql + Sync)),
+                    None => vals[ri][ci]
+                        .or_else(|| generated[base + ri][ci].as_ref().map(|u| u as &(dyn ToSql + Sync))),
+                }
+            };
+            let arrays = if part.len() > 1 {
+                unnest_columns(meta, cols, part.len(), slot)
+            } else {
+                None
+            };
             let mut params: Vec<&(dyn ToSql + Sync)> = Vec::new();
+            if let Some(arrays) = &arrays {
+                let names: Vec<String> = arrays.iter().map(|(ci, _, _)| quote_ident(cols[*ci])).collect();
+                let sources: Vec<String> = arrays
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (_, ty, a))| {
+                        params.push(a);
+                        format!("${}::{ty}[]", i + 1)
+                    })
+                    .collect();
+                let dml = format!(
+                    "INSERT INTO {} ({}) SELECT * FROM unnest({})",
+                    meta.qualified_name(),
+                    names.join(", "),
+                    sources.join(", "),
+                );
+                let dml = match conflict {
+                    Some(c) => format!("{dml} {c}"),
+                    None => dml,
+                };
+                for e in self.insert_returning::<N::Entity>(meta, &dml, &params).await? {
+                    out.push(e);
+                }
+                continue;
+            }
             let mut tuples = Vec::with_capacity(part.len());
             for (row_no, row) in part.iter().enumerate() {
                 let gen_row = &generated[part_no * chunk + row_no];
@@ -1546,27 +1608,38 @@ impl DslContext {
                 Some(c) => format!("{dml} {c}"),
                 None => dml,
             };
-            let ret = Self::column_list::<N::Entity>();
-            let sql = crate::changes::Write {
-                meta,
-                op: crate::changes::WriteOp::Insert,
-                ctes: "",
-                dml: &dml,
-                before: None,
-                returning: Some(&ret),
-            }
-            .sql();
-            let rows = self
-                .writer(meta)
-                .await?
-                .query(&sql, &params)
-                .await
-                .map_err(|e| crate::privacy::reference_error(e, &[meta]))?;
-            for row in rows {
-                out.push(N::Entity::from_row(&row, 0)?);
+            for e in self.insert_returning::<N::Entity>(meta, &dml, &params).await? {
+                out.push(e);
             }
         }
         Ok(out)
+    }
+
+    /// Runs the `INSERT` `dml` with change capture and `RETURNING` the
+    /// entity's columns.
+    async fn insert_returning<E: Entity>(
+        &self,
+        meta: &'static crate::meta::EntityMeta,
+        dml: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Vec<E>> {
+        let ret = Self::column_list::<E>();
+        let sql = crate::changes::Write {
+            meta,
+            op: crate::changes::WriteOp::Insert,
+            ctes: "",
+            dml,
+            before: None,
+            returning: Some(&ret),
+        }
+        .sql();
+        let rows = self
+            .writer(meta)
+            .await?
+            .query(&sql, params)
+            .await
+            .map_err(|e| crate::privacy::reference_error(e, &[meta]))?;
+        rows.iter().map(|row| E::from_row(row, 0)).collect()
     }
 
     /// Reserves `n` keys of `table`'s identity column ahead of inserts.
@@ -2016,6 +2089,87 @@ impl DslContext {
 
 /// Polls all futures together: tokio-postgres pipelines their messages on
 /// one connection, so the prepares take one round trip.
+/// The columns of a batch as arrays for `unnest(…)`: `(column index, SQL
+/// type, values)`. A column DEFAULT in every row is left out, so the server
+/// fills it in. `None` when that doesn't work: a column is DEFAULT in some
+/// rows only, every column is DEFAULT, or a column's type can't be an array
+/// element (`unnest` flattens arrays of arrays).
+fn unnest_columns<'a>(
+    meta: &'static crate::meta::EntityMeta,
+    cols: &[&'static str],
+    rows: usize,
+    slot: impl Fn(usize, usize) -> Option<&'a (dyn ToSql + Sync)>,
+) -> Option<Vec<(usize, String, ValueArray<'a>)>> {
+    let mut out = Vec::with_capacity(cols.len());
+    for (ci, col) in cols.iter().enumerate() {
+        let values: Vec<Option<&(dyn ToSql + Sync)>> = (0..rows).map(|ri| slot(ri, ci)).collect();
+        let present = values.iter().filter(|v| v.is_some()).count();
+        if present == 0 {
+            continue;
+        }
+        if present < rows {
+            return None;
+        }
+        let ty = crate::rel::sql_type_of(meta, col);
+        let lower = ty.to_ascii_lowercase();
+        if lower.ends_with(']') || lower.contains("serial") || lower.contains(" to ") {
+            return None;
+        }
+        out.push((ci, ty, ValueArray(values.into_iter().flatten().collect())));
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Borrowed values bound as one PostgreSQL array (binary format), like
+/// [`BindArray`](crate::dsl::BindArray) without owning them.
+#[derive(Debug)]
+struct ValueArray<'a>(Vec<&'a (dyn ToSql + Sync)>);
+
+impl ToSql for ValueArray<'_> {
+    fn to_sql(
+        &self,
+        ty: &postgres_types::Type,
+        out: &mut bytes::BytesMut,
+    ) -> std::result::Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
+        use bytes::BufMut;
+        let elem = match ty.kind() {
+            postgres_types::Kind::Array(e) => e,
+            _ => return Err(format!("ValueArray bound to non-array type {ty}").into()),
+        };
+        out.put_i32(1); // dimensions
+        let null_flag = out.len();
+        out.put_i32(0);
+        out.put_u32(elem.oid());
+        out.put_i32(i32::try_from(self.0.len())?);
+        out.put_i32(1); // lower bound
+        let mut has_null = false;
+        for v in &self.0 {
+            let len_at = out.len();
+            out.put_i32(0);
+            match v.to_sql_checked(elem, out)? {
+                postgres_types::IsNull::Yes => {
+                    has_null = true;
+                    out[len_at..len_at + 4].copy_from_slice(&(-1i32).to_be_bytes());
+                }
+                postgres_types::IsNull::No => {
+                    let len = i32::try_from(out.len() - len_at - 4)?;
+                    out[len_at..len_at + 4].copy_from_slice(&len.to_be_bytes());
+                }
+            }
+        }
+        if has_null {
+            out[null_flag..null_flag + 4].copy_from_slice(&1i32.to_be_bytes());
+        }
+        Ok(postgres_types::IsNull::No)
+    }
+
+    fn accepts(ty: &postgres_types::Type) -> bool {
+        matches!(ty.kind(), postgres_types::Kind::Array(_))
+    }
+
+    postgres_types::to_sql_checked!();
+}
+
 async fn futures_join<F: std::future::Future>(futs: impl Iterator<Item = F>) -> Vec<F::Output> {
     let mut futs: Vec<std::pin::Pin<Box<F>>> = futs.map(Box::pin).collect();
     let mut out: Vec<Option<F::Output>> = futs.iter().map(|_| None).collect();

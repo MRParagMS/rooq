@@ -45,6 +45,36 @@ let ctx = DslContext::connect("postgres://app:secret@db.internal:5432/shop")?;
 let small = DslContext::connect_with_size("postgres://app:secret@db.internal/shop", 4)?;
 ```
 
+[`connect_with`](https://docs.rs/rooq/latest/rooq/struct.DslContext.html#method.connect_with)
+takes [`ConnectOptions`](https://docs.rs/rooq/latest/rooq/struct.ConnectOptions.html) for the rest
+of the pool:
+
+```rust,ignore
+use std::time::Duration;
+use rooq::ConnectOptions;
+
+let ctx = DslContext::connect_with(
+    "postgres://app:secret@db.internal/shop",
+    ConnectOptions::new()
+        .max_size(32)                                  // default 16
+        .wait_timeout(Some(Duration::from_secs(5)))    // default 30 s
+        .create_timeout(Some(Duration::from_secs(3)))  // default 10 s
+        .statement_cache(512),                         // default 1024 per connection
+)?;
+```
+
+| Option | Default | What happens at the limit |
+|---|---|---|
+| `max_size` | 16 | Checkouts wait for a connection to come back. |
+| `wait_timeout` | 30 s | The checkout fails with `Error::Pool` (retryable) instead of waiting forever, and `rooq.pool.checkout_failed` is logged. |
+| `create_timeout` | 10 s | Opening a connection fails with `Error::Pool`. |
+| `recycle_timeout` | 5 s | The returned connection is dropped and a new one opened. |
+| `statement_cache` | 1024 | The connection's prepared statements are cleared, and the ones in use are prepared again on their next run. |
+
+The statement cache limit bounds memory on both sides: every prepared statement also lives in the
+server process behind its connection. SQL built from data (labels, schema-per-tenant schemas,
+varying `IN` lists) would otherwise grow it for as long as the connection lives.
+
 The URL is parsed by `tokio-postgres`, so every option it understands works, including several
 hosts. With `target_session_attrs=read-write` the pool connects to whichever host accepts writes,
 which is how a client follows a failover:
@@ -73,9 +103,8 @@ let ctx = DslContext::connect_warm(
 
 ### Your own pool (TLS, timeouts)
 
-`connect`, `connect_with_size` and `connect_warm` open plain (non-TLS) connections with
-[deadpool-postgres](https://docs.rs/deadpool-postgres) defaults. For TLS, connection timeouts or
-other pool settings, build a `deadpool_postgres::Pool` (deadpool-postgres 0.14) with the TLS
+`connect`, `connect_with` and the others open plain (non-TLS) connections. For TLS or other pool
+settings, build a `deadpool_postgres::Pool` (deadpool-postgres 0.14) with the TLS
 connector you use, and wrap it with
 [`DslContext::new`](https://docs.rs/rooq/latest/rooq/struct.DslContext.html#method.new). A context
 created this way doesn't know its URL
@@ -334,6 +363,13 @@ SELECT set_config($1, $2, true);    -- 'statement_timeout', '5s'
 SELECT books.title FROM public.books;
 COMMIT;
 ```
+
+The four statements go out pipelined, in one network round trip, so a statement with settings costs
+about as much as one without. The statement is prepared before `BEGIN` is sent, so it can't run
+after the `COMMIT`. When a step fails, PostgreSQL refuses the rest of the transaction and the
+`COMMIT` rolls it back, and the first error is returned: a refused setting reports the setting's
+error, not `current transaction is aborted`. Explicit transactions send `BEGIN` and their settings
+together the same way.
 
 The third argument `true` makes the value transaction-local: it ends with the transaction, so a
 pooled connection never carries one request's tenant, actor or timeout into the next request, and

@@ -1044,6 +1044,18 @@ pub(crate) fn checkout_finished(
     }
 }
 
+/// A connection's statement cache passed its limit and was cleared.
+pub(crate) fn statement_cache_cleared(size: usize, limit: usize) {
+    tracing::event!(
+        name: "rooq.pool.statement_cache_cleared",
+        target: "rooq::pool",
+        Level::DEBUG,
+        statements = size,
+        limit,
+        "statement cache held {{statements}} statements (limit {{limit}}); cleared"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Transactions
 // ---------------------------------------------------------------------------

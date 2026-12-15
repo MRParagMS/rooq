@@ -64,6 +64,7 @@
 pub use rooq_core::*;
 
 mod changes;
+mod connect;
 pub mod dsl;
 pub mod exec;
 mod exec_rel;
@@ -85,6 +86,7 @@ pub use dsl::{
     JsonFilter, JsonOps, ManyPath, Multiset, NotNull, Nullability, Nullable, OrderItem, RangeOps,
     Select, SelectFrom, SubqueryOps, Table, TableSource, TextOps, select,
 };
+pub use connect::ConnectOptions;
 pub use exec::DslContext;
 pub use exec_rel::{Insert, Save, SaveElements, SaveRelation};
 pub use links::{ElementHandle, LinkHandle, MapHandle, PendingLinks};

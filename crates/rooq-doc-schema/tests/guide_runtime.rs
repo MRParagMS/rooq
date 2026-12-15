@@ -645,6 +645,30 @@ async fn snippet_labels_doc(ctx: DslContext) -> rooq::Result<()> {
     Ok(())
 }
 
+#[allow(dead_code)]
+fn snippet_connect_with() -> rooq::Result<()> {
+    use rooq::ConnectOptions;
+
+    let ctx = DslContext::connect_with(
+        "postgres://app:secret@db.internal/shop",
+        ConnectOptions::new()
+            .max_size(32)
+            .wait_timeout(Some(Duration::from_secs(5)))
+            .create_timeout(Some(Duration::from_secs(3)))
+            .statement_cache(512),
+    )?;
+    let _ = ctx;
+    Ok(())
+}
+
+#[test]
+fn connect_options_defaults_match_the_guide() {
+    let o = rooq::ConnectOptions::new();
+    assert_eq!(o.pool_size(), 16);
+    assert_eq!(o.checkout_timeout(), Some(Duration::from_secs(30)));
+    assert_eq!(o.statement_cache_size(), 1024);
+}
+
 // ---- Logging -------------------------------------------------------------------
 
 #[allow(dead_code)]

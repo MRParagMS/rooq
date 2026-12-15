@@ -420,10 +420,24 @@ impl Histogram {
     }
 }
 
+/// `op → class → route → histogram`. Nested, so a series is found with
+/// borrowed `&str` keys: a query allocates only the first time its series is
+/// seen, and holds the lock for a few map lookups.
+type QuerySeries = BTreeMap<String, BTreeMap<String, BTreeMap<&'static str, Histogram>>>;
+
+/// Gets `map[key]`, inserting a default under an owned copy of `key` only
+/// when it is missing.
+fn entry<'m, V: Default>(map: &'m mut BTreeMap<String, V>, key: &str) -> &'m mut V {
+    if !map.contains_key(key) {
+        map.insert(key.to_string(), V::default());
+    }
+    map.get_mut(key).expect("inserted above")
+}
+
 #[derive(Default)]
 struct MetricsState {
-    queries: BTreeMap<(String, String, String), Histogram>,
-    errors: BTreeMap<(String, String), u64>,
+    queries: QuerySeries,
+    errors: BTreeMap<String, BTreeMap<String, u64>>,
     pool_wait: Histogram,
     cache_hits: u64,
     cache_misses: u64,
@@ -492,7 +506,13 @@ impl Metrics {
     /// assert_eq!(metrics.query_count(), 2);
     /// ```
     pub fn query_count(&self) -> u64 {
-        self.state().queries.values().map(|h| h.count).sum()
+        self.state()
+            .queries
+            .values()
+            .flat_map(BTreeMap::values)
+            .flat_map(BTreeMap::values)
+            .map(|h| h.count)
+            .sum()
     }
 
     /// `(hits, misses)` of the prepared-statement cache.
@@ -538,16 +558,22 @@ impl Metrics {
         let s = self.state();
         let mut out = String::new();
         out.push_str("# HELP rooq_query_duration_seconds Statement duration.\n# TYPE rooq_query_duration_seconds histogram\n");
-        for ((op, class, route), h) in &s.queries {
-            h.render(
-                &mut out,
-                "rooq_query_duration_seconds",
-                &format!("op=\"{op}\",class=\"{class}\",route=\"{route}\""),
-            );
+        for (op, classes) in &s.queries {
+            for (class, routes) in classes {
+                for (route, h) in routes {
+                    h.render(
+                        &mut out,
+                        "rooq_query_duration_seconds",
+                        &format!("op=\"{op}\",class=\"{class}\",route=\"{route}\""),
+                    );
+                }
+            }
         }
         out.push_str("# TYPE rooq_query_errors_total counter\n");
-        for ((op, code), n) in &s.errors {
-            out.push_str(&format!("rooq_query_errors_total{{op=\"{op}\",sqlstate=\"{code}\"}} {n}\n"));
+        for (op, codes) in &s.errors {
+            for (code, n) in codes {
+                out.push_str(&format!("rooq_query_errors_total{{op=\"{op}\",sqlstate=\"{code}\"}} {n}\n"));
+            }
         }
         out.push_str("# TYPE rooq_pool_wait_seconds histogram\n");
         s.pool_wait.render(&mut out, "rooq_pool_wait_seconds", "");
@@ -568,16 +594,14 @@ impl Metrics {
 
 impl QueryObserver for Metrics {
     fn on_query(&self, e: &QueryEvent<'_>) {
-        let op = e.label.unwrap_or("unlabeled").to_string();
+        let op = e.label.unwrap_or("unlabeled");
         let mut s = self.state();
-        s.queries
-            .entry((op.clone(), e.class.unwrap_or("default").to_string(), e.route.to_string()))
+        entry(entry(&mut s.queries, op), e.class.unwrap_or("default"))
+            .entry(e.route)
             .or_default()
             .observe(e.duration.as_secs_f64());
         if let Some(err) = e.error {
-            *s.errors
-                .entry((op, err.sqlstate().unwrap_or("none").to_string()))
-                .or_default() += 1;
+            *entry(entry(&mut s.errors, op), err.sqlstate().unwrap_or("none")) += 1;
         }
     }
     fn on_pool_wait(&self, wait: Duration) {
@@ -592,14 +616,10 @@ impl QueryObserver for Metrics {
         }
     }
     fn on_batch(&self, entity: &'static str, rows: usize) {
-        self.state()
-            .batches
-            .entry(entity.to_string())
-            .or_default()
-            .observe(rows as f64);
+        entry(&mut self.state().batches, entity).observe(rows as f64);
     }
     fn on_route(&self, route: &'static str) {
-        *self.state().routes.entry(route.to_string()).or_default() += 1;
+        *entry(&mut self.state().routes, route) += 1;
     }
 }
 

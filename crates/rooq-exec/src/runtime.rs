@@ -878,6 +878,62 @@ impl DslContext {
 ///     "SELECT x FROM tenant_42.invoices JOIN my_tenant_template.a ON true",
 /// );
 /// ```
+/// Awaits `a` and `b` together, polling them in that order.
+///
+/// `tokio-postgres` sends a request the first time its future is polled, and
+/// the server answers requests in the order they arrive. Polling in a fixed
+/// order therefore pipelines the requests on one connection in that order:
+/// one network round trip for all of them. (`tokio::join!` rotates the order
+/// it polls in, so it can't be used for this.)
+pub(crate) async fn join2<A: std::future::Future, B: std::future::Future>(
+    a: A,
+    b: B,
+) -> (A::Output, B::Output) {
+    let (mut a, mut b) = (std::pin::pin!(a), std::pin::pin!(b));
+    let (mut ra, mut rb) = (None, None);
+    std::future::poll_fn(|cx| {
+        if ra.is_none()
+            && let std::task::Poll::Ready(v) = a.as_mut().poll(cx)
+        {
+            ra = Some(v);
+        }
+        if rb.is_none()
+            && let std::task::Poll::Ready(v) = b.as_mut().poll(cx)
+        {
+            rb = Some(v);
+        }
+        if ra.is_some() && rb.is_some() {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+    (ra.expect("polled to completion"), rb.expect("polled to completion"))
+}
+
+/// [`join2`] for four futures, polled in the order given.
+pub(crate) async fn join4<A, B, C, D>(a: A, b: B, c: C, d: D) -> (A::Output, B::Output, C::Output, D::Output)
+where
+    A: std::future::Future,
+    B: std::future::Future,
+    C: std::future::Future,
+    D: std::future::Future,
+{
+    let ((ra, rb), (rc, rd)) = join2(join2(a, b), join2(c, d)).await;
+    (ra, rb, rc, rd)
+}
+
+/// [`map_schemas`], borrowing `sql` when no mapped schema occurs in it, which
+/// is the common case of a statement on global tables.
+pub(crate) fn map_schemas_cow<'a>(sql: &'a str, map: &[(String, String)]) -> std::borrow::Cow<'a, str> {
+    if map.iter().all(|(from, _)| !sql.contains(from.as_str())) {
+        std::borrow::Cow::Borrowed(sql)
+    } else {
+        std::borrow::Cow::Owned(map_schemas(sql, map))
+    }
+}
+
 pub fn map_schemas(sql: &str, map: &[(String, String)]) -> String {
     let mut out = sql.to_string();
     for (from, to) in map {

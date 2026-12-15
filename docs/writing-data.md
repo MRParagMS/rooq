@@ -69,8 +69,18 @@ INSERT INTO public.books (isbn, title, author_id, price, status, tags, version, 
 ```
 
 [`ctx.insert_all(rows)`](https://docs.rs/rooq/latest/rooq/struct.DslContext.html#method.insert_all)
-inserts a `Vec` of rows in as few statements as possible (one multi-row `INSERT` per 60,000 bound
-parameters) and returns the records in the same order:
+inserts a `Vec` of rows in as few statements as possible and returns the records in the same order.
+Several rows are sent as one array per column, so the statement is the same for any number of rows
+and is prepared only once:
+
+```sql
+INSERT INTO public.books (isbn, title, author_id, status) SELECT * FROM unnest($1::varchar(17)[], $2::text[], $3::bigint[], $4::public.book_status[]) RETURNING …
+```
+
+A column that is `Defaultable::Default` in every row is left out, so the database fills it in. When a
+column is `Default` in some rows only, or holds an array type such as `Vec<String>` (which `unnest`
+would flatten), the batch is sent as a multi-row `INSERT … VALUES` instead. Either way a batch is
+split every 60,000 values:
 
 ```rust,ignore
 let titles = ["A Wizard of Earthsea", "The Tombs of Atuan", "The Farthest Shore"];
