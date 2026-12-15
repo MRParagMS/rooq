@@ -1990,6 +1990,8 @@ fn derive_mode_inner(input: DeriveInput, is_view: bool, embeds: Vec<EmbedPayload
         join_tables,
         relation_refs,
         asserts: rel_asserts,
+        builder_to_one,
+        builder_links,
     } = rel;
     let carry_fn = if carry.is_empty() {
         quote!()
@@ -2231,6 +2233,12 @@ fn derive_mode_inner(input: DeriveInput, is_view: bool, embeds: Vec<EmbedPayload
         f.writable() && !pk_columns.contains(&f.column) && !f.attrs.version
     };
     let mut new_fields: Vec<TokenStream> = Vec::new();
+    // `NewX::new(required…)` and the chainable setters for the other fields.
+    let mut new_required: Vec<(&Ident, TokenStream)> = Vec::new();
+    let mut new_inits: Vec<TokenStream> = Vec::new();
+    let mut new_setters: Vec<TokenStream> = Vec::new();
+    // The non-required fields of `NewX`: (field, field type, initial value).
+    let mut new_others: Vec<(&Ident, TokenStream, TokenStream)> = Vec::new();
     let mut patch_fields: Vec<TokenStream> = Vec::new();
     let mut debug_new: Vec<TokenStream> = Vec::new();
     let mut debug_patch: Vec<TokenStream> = Vec::new();
@@ -2255,6 +2263,43 @@ fn derive_mode_inner(input: DeriveInput, is_view: bool, embeds: Vec<EmbedPayload
             } else {
                 quote!(pub #id: #ty)
             });
+            let optional = match g {
+                Group::Plain(i) => is_option(fields[*i].ty),
+                Group::Embed { outer_ty, .. } => is_option(outer_ty),
+            };
+            let column = match g {
+                Group::Plain(i) => fields[*i].column.clone(),
+                Group::Embed { outer, .. } => outer.to_string(),
+            };
+            if defaulted || optional {
+                let (init, assign, doc) = if defaulted {
+                    (
+                        quote!(::rooq::Defaultable::Default),
+                        quote!(::rooq::Defaultable::Value(value.into())),
+                        format!("Sets `{column}` instead of its database default."),
+                    )
+                } else {
+                    (
+                        quote!(::core::option::Option::None),
+                        quote!(value.into()),
+                        format!("Sets `{column}` (NULL unless set)."),
+                    )
+                };
+                new_inits.push(quote!(#id: #init));
+                let field_ty = if defaulted { quote!(::rooq::Defaultable<#ty>) } else { quote!(#ty) };
+                new_others.push((id, field_ty, init.clone()));
+                new_setters.push(quote! {
+                    #[doc = #doc]
+                    #[must_use]
+                    pub fn #id(mut self, value: impl ::core::convert::Into<#ty>) -> Self {
+                        self.#id = #assign;
+                        self
+                    }
+                });
+            } else {
+                new_inits.push(quote!(#id: #id.into()));
+                new_required.push((id, ty.clone()));
+            }
             debug_new.push(quote!(.field(#name, #dr)));
         }
         if cols.iter().all(|i| updatable_col(*i)) {
@@ -2500,6 +2545,166 @@ fn derive_mode_inner(input: DeriveInput, is_view: bool, embeds: Vec<EmbedPayload
     let patch_doc = format!("Partial update of [`{rust_name}`]: fields set to `Some` are written.");
 
     let (new_name, patch_name) = (new_ident.to_string(), patch_ident.to_string());
+    let new_req_ids: Vec<&Ident> = new_required.iter().map(|(id, _)| *id).collect();
+    let new_req_tys: Vec<&TokenStream> = new_required.iter().map(|(_, ty)| ty).collect();
+    let new_ctor_doc = if new_required.is_empty() {
+        format!("A `{new_name}` with every column at its default or NULL; set the others with the chainable setters.")
+    } else {
+        let names: Vec<String> = new_required.iter().map(|(id, _)| format!("`{id}`")).collect();
+        format!(
+            "A `{new_name}` from its required columns ({}), with the other columns at their default or NULL; set them with the chainable setters.",
+            names.join(", ")
+        )
+    };
+    let builder_ident = format_ident!("{}Builder", me);
+    let builder_name = builder_ident.to_string();
+    let builder_params: Vec<Ident> = (0..new_required.len()).map(|k| format_ident!("__S{}", k)).collect();
+    let other_ids: Vec<&Ident> = new_others.iter().map(|(id, _, _)| *id).collect();
+    let other_tys: Vec<&TokenStream> = new_others.iter().map(|(_, ty, _)| ty).collect();
+    let other_inits: Vec<&TokenStream> = new_others.iter().map(|(_, _, init)| init).collect();
+    let required_list = if new_required.is_empty() {
+        "none".to_string()
+    } else {
+        new_required.iter().map(|(id, _)| format!("`{id}`")).collect::<Vec<_>>().join(", ")
+    };
+    let builder_fn_doc = format!(
+        "Starts a new `{rust_name}` row. Set the required columns ({required_list}) and any others by name, then `save(&ctx)` inserts it, or `build()` returns the [`{new_name}`]."
+    );
+    let builder_doc = format!(
+        "Builder for a new `{rust_name}` row, from [`{rust_name}::builder`]. Required columns: {required_list}. Each type parameter is [`Unset`](::rooq::builder::Unset) until its column is set; `build()` and `save()` exist once all of them are [`Set`](::rooq::builder::Set), so a missing column is a compile error."
+    );
+    let builder_build_doc = format!("The [`{new_name}`] for `insert_new`, `insert_all` or upserts.");
+    let link_ids: Vec<&Ident> = builder_links.iter().map(|(f, _)| f).collect();
+    let link_items: Vec<&Type> = builder_links.iter().map(|(_, t)| t).collect();
+    let builder_req_setters: Vec<TokenStream> = new_required
+        .iter()
+        .enumerate()
+        .map(|(k, (id, ty))| {
+            let out_params: Vec<TokenStream> = builder_params
+                .iter()
+                .enumerate()
+                .map(|(j, p)| if j == k { quote!(::rooq::builder::Set<#ty>) } else { quote!(#p) })
+                .collect();
+            let moves: Vec<TokenStream> = new_required
+                .iter()
+                .enumerate()
+                .map(|(j, (rid, _))| {
+                    if j == k {
+                        quote!(#rid: ::rooq::builder::Set(value.into()))
+                    } else {
+                        quote!(#rid: self.#rid)
+                    }
+                })
+                .collect();
+            let doc = format!("Sets `{id}` (required).");
+            quote! {
+                #[doc = #doc]
+                #[must_use]
+                pub fn #id(self, value: impl ::core::convert::Into<#ty>) -> #builder_ident<#(#out_params),*> {
+                    #builder_ident {
+                        #(#moves,)*
+                        #(#other_ids: self.#other_ids,)*
+                        #(#link_ids: self.#link_ids,)*
+                    }
+                }
+            }
+        })
+        .collect();
+    // `.author(r)`: a to-one relation fills its FK fields; a required one
+    // becomes `Set`.
+    let mut builder_rel_setters: Vec<TokenStream> = Vec::new();
+    for (field, item, cols) in &builder_to_one {
+        let parts: Vec<Ident> = (0..cols.len()).map(|i| format_ident!("__p{}", i)).collect();
+        let part_of = |id: &Ident| cols.iter().position(|c| c == id).map(|i| &parts[i]);
+        let known = cols.iter().all(|c| {
+            new_required.iter().any(|(r, _)| *r == c) || other_ids.iter().any(|o| *o == c)
+        });
+        if !known {
+            continue;
+        }
+        let out_params: Vec<TokenStream> = new_required
+            .iter()
+            .zip(&builder_params)
+            .map(|((rid, ty), p)| match part_of(rid) {
+                Some(_) => quote!(::rooq::builder::Set<#ty>),
+                None => quote!(#p),
+            })
+            .collect();
+        let moves: Vec<TokenStream> = new_required
+            .iter()
+            .map(|(rid, _)| match part_of(rid) {
+                Some(p) => quote!(#rid: ::rooq::builder::Set(::rooq::__private::FromKey::from_key(#p))),
+                None => quote!(#rid: self.#rid),
+            })
+            .collect();
+        let others: Vec<TokenStream> = other_ids
+            .iter()
+            .filter_map(|o| part_of(o).map(|p| quote!(b.#o = ::rooq::__private::FromKey::from_key(#p);)))
+            .collect();
+        let names: Vec<String> = cols.iter().map(|c| format!("`{c}`")).collect();
+        let doc = format!("Points `{field}` at `r` (sets {}).", names.join(", "));
+        builder_rel_setters.push(quote! {
+            #[doc = #doc]
+            #[must_use]
+            pub fn #field(self, r: impl ::core::convert::Into<::rooq::Ref<#item>>) -> #builder_ident<#(#out_params),*> {
+                let (#(#parts,)*) = ::rooq::KeyValue::into_parts(::rooq::Ref::<#item>::into_key(r.into()));
+                #[allow(unused_mut)]
+                let mut b = #builder_ident {
+                    #(#moves,)*
+                    #(#other_ids: self.#other_ids,)*
+                    #(#link_ids: self.#link_ids,)*
+                };
+                #(#others)*
+                b
+            }
+        });
+    }
+    // `.genres([…])`: existing rows to link once the row is inserted.
+    for (field, item) in &builder_links {
+        let doc = format!("Links these rows through `{field}` when the row is saved (adds to earlier calls).");
+        builder_rel_setters.push(quote! {
+            #[doc = #doc]
+            #[must_use]
+            pub fn #field<R: ::core::convert::Into<::rooq::Ref<#item>>>(mut self, targets: impl ::core::iter::IntoIterator<Item = R>) -> Self {
+                self.#field.extend(targets.into_iter().map(::core::convert::Into::into));
+                self
+            }
+        });
+    }
+    let builder_save = if builder_links.is_empty() {
+        quote! {
+            /// Inserts the row and returns it as a record, with the key and
+            /// every database default read back.
+            pub async fn save(self, ctx: &::rooq::DslContext) -> ::rooq::Result<#record> {
+                ctx.insert_new(self.build()).await
+            }
+        }
+    } else {
+        let vars: Vec<Ident> = link_ids.iter().map(|f| format_ident!("__links_{}", f)).collect();
+        quote! {
+            /// Inserts the row and returns it as a record, with the key and
+            /// every database default read back; rows given to the
+            /// collection setters are linked in the same transaction.
+            pub async fn save(mut self, ctx: &::rooq::DslContext) -> ::rooq::Result<#record> {
+                #( let #vars = ::core::mem::take(&mut self.#link_ids); )*
+                let new = self.build();
+                if true #( && #vars.is_empty() )* {
+                    return ctx.insert_new(new).await;
+                }
+                ctx.insert(new) #( .link(#me::#link_ids, #vars) )* .returning_record().await
+            }
+        }
+    };
+
+    let new_default = if new_required.is_empty() {
+        quote! {
+            impl ::core::default::Default for #new_ident {
+                fn default() -> Self { Self::new() }
+            }
+        }
+    } else {
+        quote!()
+    };
     // `#[rooq(debug)]`: a `Debug` that prints `[redacted]` for pii and encrypted fields.
     let entity_debug = if ea.debug {
         quote! {
@@ -2662,13 +2867,74 @@ fn derive_mode_inner(input: DeriveInput, is_view: bool, embeds: Vec<EmbedPayload
 
         impl #new_ident {
             #(#new_methods)*
+
+            #[doc = #new_ctor_doc]
+            #[allow(clippy::too_many_arguments)]
+            pub fn new(#(#new_req_ids: impl ::core::convert::Into<#new_req_tys>),*) -> Self {
+                #new_ident { #(#new_inits,)* }
+            }
+
+            #(#new_setters)*
+
+            /// Inserts the row and returns it as a record, with the key and
+            /// every database default read back. The same as
+            /// `ctx.insert_new(new)`.
+            pub async fn save(self, ctx: &::rooq::DslContext) -> ::rooq::Result<#record> {
+                ctx.insert_new(self).await
+            }
         }
+
+        #new_default
 
         #(#field_aliases)*
         #(#rel_items)*
 
         impl #me {
             #(#key_consts_tokens)*
+
+            #[doc = #builder_fn_doc]
+            pub fn builder() -> #builder_ident {
+                #builder_ident {
+                    #(#new_req_ids: ::rooq::builder::Unset,)*
+                    #(#other_ids: #other_inits,)*
+                    #(#link_ids: ::std::vec::Vec::new(),)*
+                }
+            }
+        }
+
+        #[doc = #builder_doc]
+        #[allow(non_camel_case_types)]
+        #vis struct #builder_ident<#(#builder_params = ::rooq::builder::Unset),*> {
+            #(#new_req_ids: #builder_params,)*
+            #(#other_ids: #other_tys,)*
+            #(#link_ids: ::std::vec::Vec<::rooq::Ref<#link_items>>,)*
+        }
+
+        #[allow(non_camel_case_types)]
+        impl<#(#builder_params),*> ::core::fmt::Debug for #builder_ident<#(#builder_params),*> {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                // No values: they may be personal data.
+                f.debug_struct(#builder_name).finish_non_exhaustive()
+            }
+        }
+
+        #[allow(non_camel_case_types)]
+        impl<#(#builder_params),*> #builder_ident<#(#builder_params),*> {
+            #(#builder_req_setters)*
+            #(#new_setters)*
+            #(#builder_rel_setters)*
+        }
+
+        impl #builder_ident<#(::rooq::builder::Set<#new_req_tys>),*> {
+            #[doc = #builder_build_doc]
+            pub fn build(self) -> #new_ident {
+                #new_ident {
+                    #(#new_req_ids: self.#new_req_ids.0,)*
+                    #(#other_ids: self.#other_ids,)*
+                }
+            }
+
+            #builder_save
         }
 
         #[doc = #new_doc]
@@ -2732,6 +2998,9 @@ fn derive_mode_inner(input: DeriveInput, is_view: bool, embeds: Vec<EmbedPayload
 
             /// Writes the changed columns (with optimistic locking if the entity has a version column).
             pub async fn store(&mut self) -> ::rooq::Result<u64> { self.0.store().await }
+            /// Writes the changed columns; the same as [`store`](Self::store).
+            /// Returns 1, or 0 when nothing changed (no statement is sent).
+            pub async fn save(&mut self) -> ::rooq::Result<u64> { self.0.store().await }
             /// Deletes the row (marks it deleted on `soft_delete` entities).
             pub async fn delete(&mut self) -> ::rooq::Result<u64> { self.0.delete().await }
             /// A real `DELETE`, also on `soft_delete` entities.

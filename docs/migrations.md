@@ -554,7 +554,7 @@ database up to date with the entities without writing a migration:
 
 ```toml
 [dependencies]
-rooq = { version = "0.0.1-dev.5", features = ["dev-sync"] }
+rooq = { version = "0.0.1-dev.6", features = ["dev-sync"] }
 ```
 
 ```rust,ignore

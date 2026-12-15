@@ -62,8 +62,9 @@ in table `books`, the derive generates:
 | Item | Use |
 |---|---|
 | `const BOOK: BookTable` | The table in queries: one typed column per field (`BOOK.title`) and a path method per relationship (`BOOK.author()`). |
-| `BookRecord` | A fetched row with change tracking. It derefs to `Book` and has `set_<field>` setters, `store()`, `delete()`, `refresh()` and `changed_columns()`. |
-| `NewBook` | The insert shape: every writable column. Columns with a default, an identity or a version are `Defaultable<T>`. |
+| `BookRecord` | A fetched row with change tracking. It derefs to `Book` and has `set_<field>` setters, `save()` (also called `store()`), `delete()`, `refresh()` and `changed_columns()`. |
+| `NewBook` | The insert shape: every writable column. Columns with a default, an identity or a version are `Defaultable<T>`. `Book::builder()` sets columns by name and checks at compile time that the required ones are set; `NewBook::new(…)` takes them as arguments. `save(&ctx)` inserts. |
+| `BookBuilder` | The builder from `Book::builder()`. |
 | `BookPatch` | A partial update: one `Option<T>` per writable column. |
 | `BookKey` | The key type, for a composite primary key. |
 | `Book::reference(key)` | A [`Ref<Book>`](relationships.md#references-reft) without a query. |

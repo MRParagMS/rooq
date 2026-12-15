@@ -13,7 +13,7 @@ top of this layer.
 
 ```toml
 [dependencies]
-rooq = "0.0.1-dev.5"
+rooq = "0.0.1-dev.6"
 ```
 
 See the [user guide](https://github.com/MRParagMS/rooq#user-guide) and the

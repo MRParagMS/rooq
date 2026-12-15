@@ -712,3 +712,20 @@ fn database_round_trip() {
         db.drop().await.unwrap();
     });
 }
+
+// ---- The short form: new, setters and save ----------------------------------------
+
+#[allow(dead_code)]
+async fn snippet_new_and_save(ctx: DslContext) -> rooq::Result<()> {
+    let mut book = Book::builder()
+        .isbn("978-0-441-17271-9")
+        .title("Dune")
+        .author_id(Some(7))
+        .status(BookStatus::Published)
+        .save(&ctx)
+        .await?;
+
+    book.set_price(Decimal::new(1599, 2)).set_title("Dune (1965)").save().await?;
+    book.delete().await?;
+    Ok(())
+}

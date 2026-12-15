@@ -577,6 +577,12 @@ pub struct RelOut {
     pub join_tables: Vec<TokenStream>,
     pub relation_refs: Vec<TokenStream>,
     pub asserts: Vec<TokenStream>,
+    /// To-one relations the builder can set: (relation field, target entity,
+    /// FK fields), when every FK field is a plain `NewX` field.
+    pub builder_to_one: Vec<(Ident, Type, Vec<Ident>)>,
+    /// Collection relations `ctx.insert(…).link(…)` accepts: (relation
+    /// field, target entity).
+    pub builder_links: Vec<(Ident, Type)>,
 }
 
 fn err<T>(span: Span, msg: impl std::fmt::Display) -> syn::Result<T> {
@@ -667,6 +673,8 @@ pub fn generate(
     let kind: TokenStream;
     let mut is_element = false;
     let mut handle: Option<TokenStream> = None;
+    // The target of a link collection (many-to-many or one-to-many).
+    let mut link_item: Option<Type> = None;
 
     out.from_row_inits
         .push(quote!(#field: ::rooq::Rel::not_loaded(#rel_name)));
@@ -836,6 +844,13 @@ pub fn generate(
                 });
             }
             if join.iter().all(|c| c.insertable) {
+                if join.iter().all(|c| c.access.to_string() == c.ident.to_string()) {
+                    out.builder_to_one.push((
+                        field.clone(),
+                        item.clone(),
+                        join.iter().map(|c| c.ident.clone()).collect(),
+                    ));
+                }
                 let assigns_new: Vec<TokenStream> = join
                     .iter()
                     .zip(&parts)
@@ -923,6 +938,7 @@ pub fn generate(
                 out.asserts.push(quote! { assert!(::rooq::__private::field_nullable::<#prefix, _>(|c: &#prefix| &c.#fk_field), #msg); });
             }
             handle = Some(quote!(::rooq::LinkHandle<'_, #item>));
+            link_item = Some(item.clone());
         }
         RelKindDef::OneToMany {
             join_table: Some(jt),
@@ -949,6 +965,7 @@ pub fn generate(
             kind = k;
             target_fn = t_fn;
             handle = Some(quote!(::rooq::LinkHandle<'_, #item>));
+            link_item = Some(item.clone());
             join_path(owner, field, &item, out);
         }
         RelKindDef::OneToMany { .. } => unreachable!("validated while parsing"),
@@ -989,6 +1006,7 @@ pub fn generate(
                 kind = k;
             }
             handle = Some(quote!(::rooq::LinkHandle<'_, #item>));
+            link_item = Some(item.clone());
             join_path(owner, field, &item, out);
         }
         RelKindDef::Elements(d) => {
@@ -1000,6 +1018,9 @@ pub fn generate(
         }
     }
 
+    if let Some(item) = link_item {
+        out.builder_links.push((field.clone(), item));
+    }
     if let Some(h) = handle {
         let doc =
             format!("Changes to `{field}`, written by the next `store()` (only the difference).");

@@ -54,6 +54,45 @@ pub mod traits;
 
 pub use dsl::{FromTarget, JoinPath, ManyPath, Table};
 pub use entity::{Defaultable, Entity, FkCompatible, KeyValue, NewRow, PatchRow, Registered};
+
+/// The type-state markers of the generated builders (`Book::builder()`):
+/// [`Unset`](builder::Unset) for a required column not set yet,
+/// [`Set`](builder::Set) for one that holds its value.
+pub mod builder {
+    /// A required column of a generated builder (`Book::builder()`) that holds
+    /// its value.
+    ///
+    /// The builder's type records which required columns are set: each starts as
+    /// [`Unset`] and becomes `Set<T>` when its setter is called. `build()` and
+    /// `save()` exist only once every required column is `Set`, so a missing one
+    /// is a compile error.
+    ///
+    /// # Examples
+    ///
+    /// With both required columns of `Book` set, `build()` exists:
+    ///
+    /// ```
+    /// # use rooq::prelude::*;
+    /// # use rooq_doc_schema::*;
+    /// let new: NewBook = Book::builder().isbn("978-0-441-17271-9").title("Dune").build();
+    /// assert_eq!(new.title, "Dune");
+    /// ```
+    ///
+    /// Without `isbn` it doesn't compile:
+    ///
+    /// ```compile_fail
+    /// # use rooq::prelude::*;
+    /// # use rooq_doc_schema::*;
+    /// let new: NewBook = Book::builder().title("Dune").build();
+    /// ```
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Set<T>(pub T);
+
+    /// A required column of a generated builder that hasn't been set yet; see
+    /// [`Set`].
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Unset;
+}
 pub use meta::{
     ColumnMeta, ConstraintKind, ConstraintMeta, EmitChangesMeta, EntityMeta, ForeignTableMeta,
     GeneratedMeta, GrantMeta, HistoryMeta, IdentityMeta, IndexMeta, JsonColumnMeta,

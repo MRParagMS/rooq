@@ -127,7 +127,7 @@
 //! | `dev-sync` | no | `dev::SyncSchema`: `ctx.sync_schema::<AppSchema>(SyncPolicy::AdditiveOnly)`, additive schema sync for tests and prototypes (implies `cli`) |
 //!
 //! A crate that only defines entities can turn the CLI off with
-//! `rooq = { version = "0.0.1-dev.5", default-features = false }`.
+//! `rooq = { version = "0.0.1-dev.6", default-features = false }`.
 //!
 //! # Crates
 //!
@@ -144,7 +144,7 @@
 //! | [`rooq-entity`](https://docs.rs/rooq-entity) | The derive macros (`Entity`, `PgEnum`, `PgComposite`, `PgDomain`, `PgRange`, `Embeddable`, `View`, …) and `schema!` |
 //! | [`rooq-schema`](https://docs.rs/rooq-schema) | The schema model, DDL renderer, catalog introspection, diff engine and entity-source generator ([`rooq::schema`](mod@schema)) |
 //! | [`rooq-migrate`](https://docs.rs/rooq-migrate) | Migration files, shadow databases, the diff pipeline, the runner and safety lints ([`rooq::migrate`](mod@migrate)) |
-//! | [`rooq-codegen`](https://docs.rs/rooq-codegen) | The standalone database-first generator: `cargo install rooq-codegen --version 0.0.1-dev.5` |
+//! | [`rooq-codegen`](https://docs.rs/rooq-codegen) | The standalone database-first generator: `cargo install rooq-codegen --version 0.0.1-dev.6` |
 //!
 //! # Guides
 //!
@@ -165,6 +165,7 @@
 pub use rooq_exec::dsl;
 pub use rooq_exec::json;
 pub use rooq_exec::json::{JsonFieldsOps, JsonLenient};
+pub use rooq_exec::builder;
 pub use rooq_exec::ops;
 pub use rooq_exec::__private::ToSql;
 pub use rooq_exec::{

@@ -667,7 +667,11 @@ impl DslContext {
         match &self.exec {
             Executor::Pool(pool) if !self.settings.is_empty() => {
                 // Settings are transaction-local: wrap the statement in one.
-                self.in_settings_tx(pool, sql, async |c, stmt| c.query(stmt, params).await)
+                // Boxed: the four pipelined futures are ~10 KB, and inline
+                // they would make every statement's future that large, with
+                // or without settings (deep call chains then overflow the
+                // stack in debug builds).
+                Box::pin(self.in_settings_tx(pool, sql, async |c, stmt| c.query(stmt, params).await))
                     .await
             }
             Executor::Pool(pool) => {
@@ -757,7 +761,8 @@ impl DslContext {
     async fn execute_inner(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<u64> {
         match &self.exec {
             Executor::Pool(pool) if !self.settings.is_empty() => {
-                self.in_settings_tx(pool, sql, async |c, stmt| c.execute(stmt, params).await)
+                // Boxed for the same reason as in `query_inner`.
+                Box::pin(self.in_settings_tx(pool, sql, async |c, stmt| c.execute(stmt, params).await))
                     .await
             }
             Executor::Pool(pool) => {
@@ -981,7 +986,8 @@ impl DslContext {
     {
         {
             let guard = conn.lock().await;
-            Self::begin_with(&guard, &self.settings).await?;
+            // Boxed: see `query_inner`.
+            Box::pin(Self::begin_with(&guard, &self.settings)).await?;
         }
         let ctx = DslContext {
             exec: Executor::Tx {

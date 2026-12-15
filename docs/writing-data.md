@@ -64,6 +64,53 @@ let book: BookRecord = ctx
 println!("{} has id {}, status {:?}", book.title, book.id, book.status);
 ```
 
+### The short form: `builder()` and `save`
+
+`Book::builder()` sets columns by name, in any order. The required ones, with no default and not
+nullable (`isbn` and `title` for `Book`), must all be set: `save` and `build` don't exist until they
+are, so a missing one is a compile error. The other columns start at their database default or
+NULL. `save(&ctx)` inserts the row and returns the record, the same as `insert_new`:
+
+```rust,ignore
+let mut book = Book::builder()
+    .isbn("978-0-441-17271-9")
+    .title("Dune")
+    .author_id(Some(7))
+    .status(BookStatus::Published)
+    .save(&ctx)
+    .await?; // BookRecord: id, price, version, created_at read back
+
+book.set_price(Decimal::new(1599, 2)).set_title("Dune (1965)").save().await?; // UPDATE: only the changed columns
+book.delete().await?; // DELETE
+```
+
+Relations are set by reference, without loading the other row. A to-one relation fills its foreign
+key (and counts as setting it, when the column is required); a collection relation takes rows to
+link, which `save` writes in the same transaction as the insert:
+
+```rust,ignore
+let book = Book::builder()
+    .isbn("978-0-441-17271-9")
+    .title("Dune")
+    .author(Author::reference(7))                        // sets author_id
+    .genres([Genre::reference(1), Genre::reference(4)])  // book_genres rows, linked on save
+    .save(&ctx)
+    .await?;
+```
+
+A reference to a row that doesn't exist fails with `Error::ReferenceNotFound`, and the insert is
+rolled back with it.
+
+`build()` instead of `save(&ctx)` returns the `NewBook`, for `insert_all` or an upsert (rows given to
+collection setters are only linked by `save`). A record's
+setters return `&mut Self`, so they chain, and `save()` can end the chain.
+
+`NewBook::new(isbn, title)` is the positional form: the required columns as arguments, in field
+order, with the same chainable setters for the others. Prefer the builder when two required
+columns have the same type, where swapped arguments would still compile. A record's `save()`
+is the same as `store()` (see [Records](#records)), so creating, changing and deleting a row each
+take one call.
+
 ```sql
 INSERT INTO public.books (isbn, title, author_id, price, status, tags, version, created_at) VALUES ($1, $2, $3, $4, DEFAULT, $5, DEFAULT, DEFAULT) RETURNING id, isbn, title, author_id, price, status, tags, version, created_at
 ```
@@ -113,8 +160,8 @@ struct, so you read fields directly (`book.title`). Each writable non-key column
 `set_<field>(value)`, which changes the value in memory and marks the column changed; setters
 return `&mut Self`, so they chain.
 
-[`store()`](https://docs.rs/rooq/latest/rooq/struct.RecordState.html#method.store) writes only the
-changed columns, reads the row back (`RETURNING`), and clears the change set. It returns the number
+[`store()`](https://docs.rs/rooq/latest/rooq/struct.RecordState.html#method.store), or its other
+name `save()`, writes only the changed columns, reads the row back (`RETURNING`), and clears the change set. It returns the number
 of rows written: 1, or 0 when nothing changed (no statement is sent then).
 
 ```rust,ignore

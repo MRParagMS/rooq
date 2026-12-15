@@ -7,6 +7,32 @@ release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.1-dev.6] - 2026-12-15
+
+### Added
+
+- `NewX::new(required…)`: the insert shape from its required columns only (no default, not
+  nullable), with every other column at its default or NULL, and a chainable setter per optional or
+  defaulted column (`NewBook::new(isbn, title).status(BookStatus::Published)`). An insert shape with
+  no required column also implements `Default`.
+- `Book::builder()`: sets columns by name, in any order (`Book::builder().isbn(…).title(…)`).
+  `save(&ctx)` and `build()` exist only once every required column is set, so a missing one is a
+  compile error, and two required columns of the same type can't be swapped as positional arguments
+  can. Relations are set by reference: `.author(Author::reference(7))` fills the foreign key (and
+  satisfies it when required), and `.genres([…])` links rows when `save` inserts, in the same
+  transaction.
+- `NewX::save(&ctx)` inserts and returns the record, and a record's `save()` writes its changes
+  (the same as `store()`), so a row is created, changed and deleted with `save()`, `save()` and
+  `delete()`.
+
+### Fixed
+
+- 0.0.1-dev.5 made the future of every statement about 10 KB larger (12.7 KB instead of 2.3 KB for
+  `query`), because the pipelined settings transaction held four futures inline, and a future is as
+  large as its largest branch, with or without settings. Code that nests many statements could
+  overflow the stack in debug builds. That path is now boxed: a statement's future is back to about
+  2 KB, and a test keeps it under 6 KB.
+
 ## [0.0.1-dev.5] - 2026-12-15
 
 ### Performance
@@ -133,7 +159,8 @@ First development release.
 - `rooq` (the crate applications depend on), `rooq-types`, `rooq-dsl`, `rooq-core`,
   `rooq-exec`, `rooq-schema`, `rooq-migrate`, `rooq-entity` and `rooq-codegen`.
 
-[Unreleased]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.5...HEAD
+[Unreleased]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.6...HEAD
+[0.0.1-dev.6]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.5...v0.0.1-dev.6
 [0.0.1-dev.5]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.4...v0.0.1-dev.5
 [0.0.1-dev.4]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.3...v0.0.1-dev.4
 [0.0.1-dev.3]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.2...v0.0.1-dev.3

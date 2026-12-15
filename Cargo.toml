@@ -15,21 +15,21 @@ members = [
 ]
 
 [workspace.package]
-version = "0.0.1-dev.5"
+version = "0.0.1-dev.6"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/MRParagMS/rooq"
 
 [workspace.dependencies]
-rooq-types = { path = "crates/rooq-types", version = "0.0.1-dev.5" }
-rooq-dsl = { path = "crates/rooq-dsl", version = "0.0.1-dev.5" }
-rooq-core = { path = "crates/rooq-core", version = "0.0.1-dev.5" }
-rooq-exec = { path = "crates/rooq-exec", version = "0.0.1-dev.5" }
-rooq-entity = { path = "crates/rooq-entity", version = "0.0.1-dev.5" }
-rooq-schema = { path = "crates/rooq-schema", version = "0.0.1-dev.5" }
-rooq-migrate = { path = "crates/rooq-migrate", version = "0.0.1-dev.5" }
-rooq = { path = "crates/rooq", version = "0.0.1-dev.5" }
+rooq-types = { path = "crates/rooq-types", version = "0.0.1-dev.6" }
+rooq-dsl = { path = "crates/rooq-dsl", version = "0.0.1-dev.6" }
+rooq-core = { path = "crates/rooq-core", version = "0.0.1-dev.6" }
+rooq-exec = { path = "crates/rooq-exec", version = "0.0.1-dev.6" }
+rooq-entity = { path = "crates/rooq-entity", version = "0.0.1-dev.6" }
+rooq-schema = { path = "crates/rooq-schema", version = "0.0.1-dev.6" }
+rooq-migrate = { path = "crates/rooq-migrate", version = "0.0.1-dev.6" }
+rooq = { path = "crates/rooq", version = "0.0.1-dev.6" }
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }

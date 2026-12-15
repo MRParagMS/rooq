@@ -227,3 +227,31 @@ fn statement_cache_stays_within_its_limit() {
         db.drop().await.unwrap();
     });
 }
+
+/// A statement's future lives inside every caller's future, so its size adds
+/// up along a call chain: at ~12 KB each, a deep test overflowed its 2 MB
+/// thread stack in debug builds (0.0.1-dev.5). Rare paths that hold several
+/// futures at once (the pipelined settings transaction) are boxed instead.
+#[test]
+fn statement_futures_stay_small() {
+    const LIMIT: usize = 6 * 1024;
+    let ctx = DslContext::connect("postgres://nobody@127.0.0.1:1/none").unwrap();
+    let with_settings = ctx.with_setting("app.tenant_id", "t1");
+    let sizes = [
+        ("query", std::mem::size_of_val(&ctx.query("SELECT 1", &[]))),
+        ("execute", std::mem::size_of_val(&ctx.execute("SELECT 1", &[]))),
+        ("query with settings", std::mem::size_of_val(&with_settings.query("SELECT 1", &[]))),
+        ("fetch_by_pk", std::mem::size_of_val(&ctx.fetch_by_pk(BOOK, 1))),
+        ("insert_all", std::mem::size_of_val(&ctx.insert_all(Vec::<NewGenre>::new()))),
+        (
+            "transaction",
+            std::mem::size_of_val(&ctx.transaction(async |tx: DslContext| {
+                tx.query("SELECT 1", &[]).await?;
+                Ok(())
+            })),
+        ),
+    ];
+    for (name, size) in sizes {
+        assert!(size <= LIMIT, "the {name} future is {size} bytes (limit {LIMIT})");
+    }
+}
