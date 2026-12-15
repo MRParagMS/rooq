@@ -204,6 +204,16 @@ fn logs_statements_transactions_and_failures_without_data() {
             .collect::<Vec<_>>();
         assert_eq!(tx_spans, ["committed", "rolled_back"]);
 
+        // A data exception: the server's message quotes the bad value.
+        let bad = ctx.query("SELECT 'card-4111-1111'::int", &[]).await.unwrap_err();
+        assert!(format!("{bad:?}").contains("4111"), "the error itself keeps the message");
+        let cast = capture
+            .events_named("rooq.query.failed")
+            .into_iter()
+            .find(|e| e.fields["error.type"] == "22P02")
+            .unwrap();
+        assert_eq!(cast.fields["error.message"], "data exception (SQLSTATE 22P02)");
+
         // Every checkout is reported to rooq::pool.
         assert!(!capture.events_named("rooq.pool.checkout").is_empty());
 
@@ -211,6 +221,7 @@ fn logs_statements_transactions_and_failures_without_data() {
         let all = capture.all_text();
         assert!(!all.contains(secret), "leaked: {all}");
         assert!(!all.contains("lovelace"), "leaked: {all}");
+        assert!(!all.contains("4111"), "leaked: {all}");
 
         db.drop().await.unwrap();
     });

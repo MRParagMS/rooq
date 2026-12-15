@@ -26,7 +26,10 @@ release may contain breaking changes.
 ### Security
 
 - Logs never contain parameter values, the DETAIL / HINT of database errors, or (by default)
-  literals in SQL text.
+  literals in SQL text. The server's error message is logged only for SQLSTATEs whose message
+  holds nothing but names; data exceptions, `RAISE EXCEPTION` messages and other codes are logged
+  as their SQLSTATE class with table, column and constraint names
+  (`rooq::logging::safe_db_message`).
 
 ## [0.0.1-dev.3] - 2026-12-14
 

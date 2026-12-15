@@ -456,8 +456,13 @@ let ctx = ctx.with_logging(
   ([`redact_sql`](https://docs.rs/rooq/latest/rooq/logging/fn.redact_sql.html)), so values written
   into raw SQL or DDL stay out too. `SqlLogging::Full` keeps them; `SqlLogging::Off` logs no SQL.
 - **Error details.** PostgreSQL copies row values into the DETAIL of constraint errors
-  (`Key (email)=(ada@example.com) already exists`). Logs carry only the SQLSTATE, the server's
-  primary message and the names of tables, columns and constraints. Use
+  (`Key (email)=(ada@example.com) already exists`) and into the message of others
+  (`invalid input syntax for type integer: "…"`, or whatever a `RAISE EXCEPTION` says). Logs never
+  carry DETAIL, HINT or WHERE, and keep the server's message only for SQLSTATEs whose message holds
+  nothing but names (constraint, lock, permission, missing-object and connection errors). Any
+  other error is logged as its SQLSTATE class (`data exception (SQLSTATE 22P02; column isbn)`).
+  Free text in Rooq's own errors (converter and `Unsupported` messages, idempotency keys) is left
+  out the same way. Use
   [`safe_message`](https://docs.rs/rooq/latest/rooq/logging/fn.safe_message.html) to log Rooq
   errors the same way in your own code:
 

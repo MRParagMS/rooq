@@ -538,10 +538,18 @@ pub fn redact_sql(sql: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// An error's message without anything that can carry data: no DETAIL, HINT
-/// or WHERE of database errors, no converter, decoder or key-conflict text,
-/// no idempotency key. What remains is the error kind, the server's primary
-/// message, and the names of tables, columns and constraints.
+/// An error's message without anything that can carry data, for logs.
+///
+/// - Database errors keep the server's primary message only for SQLSTATEs
+///   whose message PostgreSQL builds from names alone (constraint, lock,
+///   permission, missing-object and connection errors). Every other code,
+///   such as a data exception (`22P02`: `invalid input syntax for type
+///   integer: "…"`) or a `RAISE EXCEPTION` (`P0001`), is logged as a fixed
+///   description of its SQLSTATE class plus the table, column and constraint
+///   names (see [`safe_db_message`]). DETAIL, HINT and WHERE are never kept.
+/// - Rooq's own errors keep entity, table, column and relation names; their
+///   free text (converter, decoder, `Unsupported` and key-conflict messages,
+///   idempotency keys) is replaced with a fixed description.
 ///
 /// Use it to log Rooq errors in application code too.
 ///
@@ -560,6 +568,13 @@ pub fn redact_sql(sql: &str) -> Cow<'_, str> {
 ///     safe_message(&e),
 ///     "duplicate key value violates unique constraint \"users_email_key\" (SQLSTATE 23505)",
 /// );
+/// let e = rooq::Error::Redacted {
+///     code: "22P02".into(),
+///     constraint: None,
+///     message: "invalid input syntax for type integer: \"4111-1111\"".into(),
+///     detail: String::new(),
+/// };
+/// assert_eq!(safe_message(&e), "data exception (SQLSTATE 22P02)");
 /// assert_eq!(
 ///     safe_message(&rooq::Error::Convert { column: "ssn".into(), message: "bad value 123-45".into() }),
 ///     "cannot convert column ssn",
@@ -568,25 +583,137 @@ pub fn redact_sql(sql: &str) -> Cow<'_, str> {
 pub fn safe_message(e: &Error) -> String {
     match e {
         Error::Db(d) => match d.as_db_error() {
-            Some(db) => format!("{} (SQLSTATE {})", db.message(), db.code().code()),
+            Some(db) => safe_db_message(db),
             None if d.is_closed() => "connection closed".to_string(),
             None => match d.code() {
-                Some(code) => format!("database error (SQLSTATE {})", code.code()),
+                Some(code) => format!("{} (SQLSTATE {})", class_description(code.code()), code.code()),
                 None => "database client error".to_string(),
             },
         },
-        Error::Redacted { code, message, .. } => format!("{message} (SQLSTATE {code})"),
+        Error::Redacted {
+            code, constraint, message, ..
+        } => server_message(code, message, None, None, constraint.as_deref()),
+        Error::Pool(_) => "connection pool error".to_string(),
+        Error::NotFound { table } => format!("no row found in {table}"),
+        Error::TooManyRows => "query returned more than one row".to_string(),
+        Error::StaleRecord { table } => format!("stale record: {table} was changed or deleted"),
+        Error::NoRowsAffected { table } => format!("record of {table} no longer exists"),
         Error::Decode { column, index, .. } => format!("cannot decode column {column} ({index})"),
         Error::Convert { column, .. } => format!("cannot convert column {column}"),
+        Error::NoContext => "query is not attached to a DslContext".to_string(),
+        Error::Unsupported(_) => "unsupported operation".to_string(),
+        Error::SchemaMismatch(_) => "schema verification failed".to_string(),
+        Error::NotLoaded { relation } => format!("relation {relation} is not loaded"),
+        Error::Cardinality { relation, found } => {
+            format!("relation {relation}: found {found} related rows where one is expected")
+        }
+        Error::PartialRelation { relation, state } => format!("relation {relation} is {state}"),
         Error::ReferenceNotFound {
             entity, constraint, ..
         } => format!("{entity} referenced by {constraint} does not exist"),
         Error::KeyConflict(_) => "key conflict".to_string(),
-        Error::AlreadyApplied(_) => "idempotency key was already used".to_string(),
+        Error::LiveChildren { relation, count } => format!("{relation}: {count} live child row(s)"),
+        Error::MissingPartitionKey { table, column } => {
+            format!("{table}: the query has no condition on the partition key {column}")
+        }
         Error::CommitUnknown(_) => {
             "the connection was lost during COMMIT; the outcome is unknown".to_string()
         }
-        other => other.to_string(),
+        Error::AlreadyApplied(_) => "idempotency key was already used".to_string(),
+    }
+}
+
+/// A PostgreSQL error as [`safe_message`] logs it: the primary message for
+/// SQLSTATEs whose message holds only names, otherwise a fixed description of
+/// the SQLSTATE class; then the SQLSTATE and the table, column and constraint
+/// the server named.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn example(client: &tokio_postgres::Client) {
+/// if let Err(e) = client.execute("SELECT $1::int", &[&"not a number"]).await {
+///     if let Some(db) = e.as_db_error() {
+///         // "data exception (SQLSTATE 22P02)": the value isn't repeated.
+///         println!("{}", rooq::logging::safe_db_message(db));
+///     }
+/// }
+/// # }
+/// ```
+pub fn safe_db_message(db: &tokio_postgres::error::DbError) -> String {
+    server_message(db.code().code(), db.message(), db.table(), db.column(), db.constraint())
+}
+
+fn server_message(
+    code: &str,
+    message: &str,
+    table: Option<&str>,
+    column: Option<&str>,
+    constraint: Option<&str>,
+) -> String {
+    if names_only(code) {
+        return format!("{message} (SQLSTATE {code})");
+    }
+    let mut out = format!("{} (SQLSTATE {code}", class_description(code));
+    if let Some(t) = table {
+        out.push_str(&format!("; table {t}"));
+    }
+    if let Some(c) = column {
+        out.push_str(&format!("; column {c}"));
+    }
+    if let Some(c) = constraint {
+        out.push_str(&format!("; constraint {c}"));
+    }
+    out.push(')');
+    out
+}
+
+/// SQLSTATEs whose primary message PostgreSQL builds only from object names
+/// and fixed text, never from values: integrity violations, serialization
+/// failures and deadlocks, missing or duplicate objects, permissions, locks,
+/// cancellation, read-only and aborted transactions, connection failures and
+/// shutdown. Kept as a list, not by class: class `42` also holds `42601`
+/// (`syntax error at or near "…"`, which quotes a token of the statement,
+/// literal or not), and a new code stays redacted until it is reviewed.
+fn names_only(code: &str) -> bool {
+    matches!(
+        code,
+        "23000" | "23001" | "23502" | "23503" | "23505" | "23514" | "23P01"
+            | "40001" | "40002" | "40003" | "40P01"
+            | "42501" | "42P01" | "42703" | "42883" | "42P07" | "42710" | "42704"
+            | "55P03" | "55006" | "57014" | "25006" | "25P02" | "25P03"
+            | "57P01" | "57P02" | "57P03" | "53300"
+            | "08000" | "08001" | "08003" | "08004" | "08006"
+    )
+}
+
+/// A fixed description of a SQLSTATE's class.
+fn class_description(code: &str) -> &'static str {
+    match code.get(..2).unwrap_or("") {
+        "0A" => "feature not supported",
+        "08" => "connection exception",
+        "21" => "cardinality violation",
+        "22" => "data exception",
+        "23" => "integrity constraint violation",
+        "25" => "invalid transaction state",
+        "28" => "invalid authorization",
+        "2B" => "dependent privilege descriptors still exist",
+        "38" | "39" => "external routine error",
+        "3B" => "savepoint exception",
+        "40" => "transaction rollback",
+        "42" => "syntax error or access rule violation",
+        "44" => "WITH CHECK OPTION violation",
+        "53" => "insufficient resources",
+        "54" => "program limit exceeded",
+        "55" => "object not in prerequisite state",
+        "57" => "operator intervention",
+        "58" => "system error",
+        "72" => "snapshot failure",
+        "F0" => "configuration file error",
+        "HV" => "foreign data wrapper error",
+        "P0" => "PL/pgSQL error",
+        "XX" => "internal error",
+        _ => "database error",
     }
 }
 
@@ -1197,6 +1324,32 @@ mod tests {
         };
         assert_eq!(failure_level(&unique), Level::INFO);
         assert_eq!(error_type(&unique), "23505");
+    }
+
+    #[test]
+    fn server_messages_with_values_are_replaced() {
+        let raise = Error::Redacted {
+            code: "P0001".into(),
+            constraint: None,
+            message: "customer ada@example.com is blocked".into(),
+            detail: String::new(),
+        };
+        assert_eq!(safe_message(&raise), "PL/pgSQL error (SQLSTATE P0001)");
+        let syntax = Error::Redacted {
+            code: "42601".into(),
+            constraint: None,
+            message: "syntax error at or near \"'secret'\"".into(),
+            detail: String::new(),
+        };
+        assert_eq!(safe_message(&syntax), "syntax error or access rule violation (SQLSTATE 42601)");
+        let check = server_message("23514", "new row for relation \"t\" violates check constraint \"c\"", Some("t"), None, Some("c"));
+        assert!(check.starts_with("new row for relation"));
+        assert_eq!(
+            server_message("22001", "value too long: 'x'", Some("books"), Some("isbn"), None),
+            "data exception (SQLSTATE 22001; table books; column isbn)"
+        );
+        assert_eq!(safe_message(&Error::Unsupported("isbn 978-0".into())), "unsupported operation");
+        assert_eq!(safe_message(&Error::SchemaMismatch("row 7".into())), "schema verification failed");
     }
 
     #[test]

@@ -477,12 +477,13 @@ fn log_done(reverted: bool, label: &str, started: Instant) {
 }
 
 /// Logs a failed migration and returns its error. Only the context, the
-/// SQLSTATE and the primary message are logged: the DETAIL of an error can
-/// carry row values, and the statement can carry literals.
+/// SQLSTATE and a data-free message ([`rooq_exec::logging::safe_db_message`])
+/// are logged: the message and DETAIL of an error can carry row values, and
+/// the statement can carry literals.
 fn log_failed(label: &str, started: Instant, e: MigrateError) -> MigrateError {
     let (code, message) = match &e {
         MigrateError::Db(d) | MigrateError::Statement { source: d, .. } => match d.as_db_error() {
-            Some(db) => (db.code().code().to_string(), db.message().to_string()),
+            Some(db) => (db.code().code().to_string(), rooq_exec::logging::safe_db_message(db)),
             None => (String::new(), "database client error".to_string()),
         },
         MigrateError::Io(io) => (String::new(), format!("i/o error: {}", io.kind())),
@@ -502,7 +503,7 @@ fn log_failed(label: &str, started: Instant, e: MigrateError) -> MigrateError {
         db.response.status_code = code.as_str(),
         error.message = message.as_str(),
         duration_ms = started.elapsed().as_secs_f64() * 1000.0,
-        "{{context}} failed: {{error.message}} (SQLSTATE {{db.response.status_code}})"
+        "{{context}} failed: {{error.message}}"
     );
     e
 }
