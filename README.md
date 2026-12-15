@@ -92,15 +92,15 @@ async fn demo(ctx: DslContext) -> rooq::Result<()> {
 - **All of PostgreSQL.** Enums, composites, domains, ranges, arrays, JSONB, identity and generated
   columns, partial and expression indexes, exclusion constraints, partitions, views, row-level
   security, grants and publications.
-- **Ready for production.** Transactions with retries, savepoints, read replicas, query
-  observers, multi-tenancy, soft delete, history and audit, an outbox, job queues, retention, and
+- **Ready for production.** Transactions with retries, savepoints, read replicas, structured
+  `tracing` logs and spans that keep data out, query observers, multi-tenancy, soft delete, history and audit, an outbox, job queues, retention, and
   column encryption with crypto-shredding.
 
 ## Installation
 
 ```toml
 [dependencies]
-rooq = "0.0.1-dev.3"
+rooq = "0.0.1-dev.4"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -160,7 +160,7 @@ The [Getting started](docs/getting-started.md) guide walks through each step.
 | [Writing data](docs/writing-data.md) | Inserts, records, updates, deletes, upserts, saving relationships, transactions, errors |
 | [Migrations](docs/migrations.md) | The CLI, `migrate diff` and its safe recipes, lints, CI checks, runtime schema verification |
 | [Database-first](docs/database-first.md) | `rooq-codegen`, `rooq.toml`, scaffold and managed modes |
-| [Runtime](docs/runtime.md) | `DslContext`, pools, transactions and retries, replicas, observers, labels, multi-tenancy |
+| [Runtime](docs/runtime.md) | `DslContext`, pools, transactions and retries, replicas, structured logging, observers, labels, multi-tenancy |
 | [Operations](docs/operations.md) | Soft delete, history and audit, outbox, job queues, retention, partitions, locks, health checks |
 | [Security](docs/security.md) | PII, column encryption, erasure, row-level security, roles and grants |
 
@@ -189,16 +189,16 @@ Applications depend on `rooq` only; it re-exports everything below.
 | [`rooq-exec`](https://crates.io/crates/rooq-exec) | Execution: `DslContext`, statements, records, relation loading, operational features |
 | [`rooq-schema`](https://crates.io/crates/rooq-schema) | Schema model, DDL renderer, catalog introspection, diff engine, entity generator |
 | [`rooq-migrate`](https://crates.io/crates/rooq-migrate) | Migration files, shadow databases, the diff pipeline, the runner, lints |
-| [`rooq-codegen`](https://crates.io/crates/rooq-codegen) | The standalone database-first generator: `cargo install rooq-codegen --version 0.0.1-dev.3` |
+| [`rooq-codegen`](https://crates.io/crates/rooq-codegen) | The standalone database-first generator: `cargo install rooq-codegen --version 0.0.1-dev.4` |
 
 ## Project status
 
-Rooq is in early development (`0.0.1-dev.3`). The API may change in any release until 1.0, and
+Rooq is in early development (`0.0.1-dev.4`). The API may change in any release until 1.0, and
 every release is described in the [changelog](CHANGELOG.md). Each guide ends with the known
 limitations of the features it covers. Depend on an exact development version:
 
 ```toml
-rooq = "=0.0.1-dev.3"
+rooq = "=0.0.1-dev.4"
 ```
 
 ## Contributing

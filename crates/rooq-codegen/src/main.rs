@@ -7,7 +7,7 @@
 //! domains, the views, and the `schema!` block.
 //!
 //! ```text
-//! cargo install rooq-codegen --version 0.0.1-dev.3
+//! cargo install rooq-codegen --version 0.0.1-dev.4
 //! rooq-codegen --database-url postgres://user:pass@localhost/app --out src/db
 //! rooq-codegen --out src/db --mode managed --schema sales --exclude audit_log
 //! ```

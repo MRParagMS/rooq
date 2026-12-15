@@ -645,6 +645,45 @@ async fn snippet_labels_doc(ctx: DslContext) -> rooq::Result<()> {
     Ok(())
 }
 
+// ---- Logging -------------------------------------------------------------------
+
+#[allow(dead_code)]
+fn snippet_logging(ctx: DslContext) -> DslContext {
+    use rooq::logging::{LogConfig, SqlLogging};
+
+    ctx.with_logging(
+        LogConfig::new()
+            .slow_statement(Some(Duration::from_millis(250)))
+            .slow_checkout(Some(Duration::from_millis(50)))
+            .sql(SqlLogging::Redacted)
+            .max_sql_len(1024),
+    )
+}
+
+#[allow(dead_code)]
+async fn snippet_safe_message(ctx: DslContext) -> rooq::Result<()> {
+    let mut book = ctx.fetch_by_pk(BOOK, 42).await?;
+    if let Err(e) = book.store().await {
+        tracing::warn!(error.message = %rooq::logging::safe_message(&e), "store failed");
+    }
+    Ok(())
+}
+
+#[test]
+fn logging_defaults_match_the_guide() {
+    use rooq::logging::{LogConfig, SqlLogging, redact_sql};
+
+    let c = LogConfig::default();
+    assert_eq!(c.sql_logging(), SqlLogging::Redacted);
+    assert_eq!(c.slow_statement_threshold(), Some(Duration::from_secs(1)));
+    assert_eq!(c.slow_checkout_threshold(), Some(Duration::from_millis(100)));
+    assert_eq!(c.sql_len_limit(), 2048);
+    assert_eq!(
+        redact_sql("SELECT * FROM authors WHERE email = 'ada@example.com' AND id = $1"),
+        "SELECT * FROM authors WHERE email = ? AND id = $1"
+    );
+}
+
 // ---- Runnable checks of documented values --------------------------------------
 
 #[test]

@@ -4,7 +4,7 @@ Every query, record and transaction in Rooq runs through a
 [`DslContext`](https://docs.rs/rooq/latest/rooq/struct.DslContext.html): a connection pool plus the
 settings that apply to the statements it sends. This guide covers what you configure on a context
 in a production service: connecting, transactions and retries, idempotency keys, statement labels
-and tracing, observers and metrics, workload classes, read replicas, connection poolers, shutdown,
+and tracing, structured logging, observers and metrics, workload classes, read replicas, connection poolers, shutdown,
 multi-tenancy and `LISTEN`/`NOTIFY`.
 
 The examples use the bookstore schema (`Author`, `Book`, `Genre`) from the other guides. Features
@@ -20,6 +20,7 @@ that need extra declarations show them next to the example.
 - [Idempotency keys](#idempotency-keys)
 - [Transaction-local settings](#transaction-local-settings)
 - [Labels and tracing](#labels-and-tracing)
+- [Logging](#logging)
 - [Observers, metrics and slow queries](#observers-metrics-and-slow-queries)
 - [Workload classes](#workload-classes)
 - [Read replicas](#read-replicas)
@@ -392,6 +393,84 @@ PostgreSQL's 63 bytes. The id then shows in `pg_stat_activity` and, with `%a` in
 let ctx = ctx.with_trace("api", traceparent);
 ctx.fetch_by_pk(BOOK, 42).await?;
 ```
+
+## Logging
+
+Rooq logs through the [`tracing`](https://docs.rs/tracing) crate. Install any subscriber in the
+application (text or JSON output from `tracing-subscriber`, `tracing-opentelemetry`, a vendor
+layer) and Rooq's spans and events go there. Without a subscriber nothing is recorded, and a
+disabled level costs one atomic load.
+
+```rust,ignore
+// main.rs: JSON lines, with Rooq's statements at DEBUG and the rest at INFO.
+tracing_subscriber::fmt()
+    .json()
+    .with_env_filter("info,rooq::query=debug")
+    .init();
+```
+
+| Target | Spans | Events |
+|---|---|---|
+| `rooq::query` | `rooq.query` (INFO), one per statement | `rooq.query.finished` (DEBUG), `rooq.query.slow` (WARN), `rooq.query.failed` |
+| `rooq::transaction` | `rooq.transaction` (INFO), one per top-level transaction | `rooq.transaction.committed`, `.rolled_back`, `.cancelled` (DEBUG), `.commit_unknown` (ERROR), `rooq.savepoint.*` (TRACE) |
+| `rooq::pool` | | `rooq.pool.checkout` (TRACE), `rooq.pool.checkout_slow` (WARN), `rooq.pool.checkout_failed` (ERROR) |
+| `rooq::batch` | | `rooq.batch.finished` (TRACE), `rooq.batch.failed` (WARN): `batch_execute`, `BEGIN`, `COMMIT`, … |
+| `rooq::migrate` | | `rooq.migration.applied`, `.reverted` (INFO), `.lock_retry` (WARN), `.failed` (ERROR), `rooq.migrations.done` (INFO) |
+
+A failed statement is logged at `ERROR` when the connection or the pool failed, at `INFO` for
+constraint violations (SQLSTATE class `23`) and serialization failures or deadlocks (class `40`),
+which applications usually handle, and at `WARN` otherwise.
+
+Spans use the OpenTelemetry database conventions (`db.system.name`, `db.operation.name`,
+`db.query.text`, `db.response.status_code`, `error.type`, `otel.name`, `otel.kind`,
+`otel.status_code`), so `tracing-opentelemetry` exports them as client spans of the request that
+sent them. Rooq adds `rooq.label`, `rooq.class`, `rooq.route` (`primary` or `replica`), `rooq.src`
+(the call site of `labeled` / `here`), `rooq.rows` and `duration_ms`. Events carry the same fields,
+so a filter that drops spans still gets complete lines:
+
+```json
+{"level":"WARN","target":"rooq::query","fields":{"message":"slow {db.operation.name} {rooq.label}: {duration_ms} ms (threshold {threshold_ms} ms)","db.operation.name":"SELECT","db.query.text":"/* rooq:op=catalog.list */ SELECT books.title FROM public.books WHERE books.status = $1","rooq.label":"catalog.list","rooq.class":"default","rooq.route":"replica","rooq.rows":1200,"duration_ms":1534.2,"threshold_ms":1000.0}}
+```
+
+[`with_logging`](https://docs.rs/rooq/latest/rooq/struct.DslContext.html#method.with_logging)
+sets what Rooq puts in the log, for the context and everything derived from it:
+
+```rust,ignore
+use std::time::Duration;
+use rooq::logging::{LogConfig, SqlLogging};
+
+let ctx = ctx.with_logging(
+    LogConfig::new()
+        .slow_statement(Some(Duration::from_millis(250))) // default 1 s; None turns it off
+        .slow_checkout(Some(Duration::from_millis(50)))   // default 100 ms
+        .sql(SqlLogging::Redacted)                        // the default; also Off and Full
+        .max_sql_len(1024),                               // default 2048 characters
+);
+```
+
+### What stays out of the log
+
+- **Parameter values.** Rooq binds every value as a parameter, and parameters are never recorded.
+- **Literals in SQL text.** With the default `SqlLogging::Redacted`, string, numeric and
+  dollar-quoted literals in the SQL become `?`
+  ([`redact_sql`](https://docs.rs/rooq/latest/rooq/logging/fn.redact_sql.html)), so values written
+  into raw SQL or DDL stay out too. `SqlLogging::Full` keeps them; `SqlLogging::Off` logs no SQL.
+- **Error details.** PostgreSQL copies row values into the DETAIL of constraint errors
+  (`Key (email)=(ada@example.com) already exists`). Logs carry only the SQLSTATE, the server's
+  primary message and the names of tables, columns and constraints. Use
+  [`safe_message`](https://docs.rs/rooq/latest/rooq/logging/fn.safe_message.html) to log Rooq
+  errors the same way in your own code:
+
+  ```rust,ignore
+  if let Err(e) = book.store().await {
+      tracing::warn!(error.message = %rooq::logging::safe_message(&e), "store failed");
+  }
+  ```
+
+- **Tenant ids, actors and other transaction settings.**
+
+Logging and [observers](#observers-metrics-and-slow-queries) are independent: logging needs no
+observer, and an observer sees the full SQL and error as before.
 
 ## Observers, metrics and slow queries
 

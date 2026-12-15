@@ -7,6 +7,27 @@ release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.1-dev.4] - 2026-12-15
+
+### Added
+
+- Structured logging through the `tracing` crate (`rooq::logging`). Every statement gets a
+  `rooq.query` span with OpenTelemetry database fields (`db.system.name`, `db.operation.name`,
+  `db.query.text`, `error.type`, `otel.*`) and a named event: `rooq.query.finished` (DEBUG),
+  `rooq.query.slow` (WARN) or `rooq.query.failed`. Transactions (`rooq.transaction` span;
+  committed, rolled back, cancelled, commit outcome unknown), savepoints, connection checkouts
+  (slow and failed, with pool size and waiters), `batch_execute` and migrations (applied,
+  reverted, lock retries, failures) are logged too.
+- `DslContext::with_logging(LogConfig)`: slow-statement and slow-checkout thresholds, SQL text
+  length, and `SqlLogging::{Redacted, Full, Off}`.
+- `rooq::logging::redact_sql` replaces the literals of a SQL text with `?`, and
+  `rooq::logging::safe_message` renders an error without anything that can carry data.
+
+### Security
+
+- Logs never contain parameter values, the DETAIL / HINT of database errors, or (by default)
+  literals in SQL text.
+
 ## [0.0.1-dev.3] - 2026-12-14
 
 ### Security
@@ -79,7 +100,8 @@ First development release.
 - `rooq` (the crate applications depend on), `rooq-types`, `rooq-dsl`, `rooq-core`,
   `rooq-exec`, `rooq-schema`, `rooq-migrate`, `rooq-entity` and `rooq-codegen`.
 
-[Unreleased]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.3...HEAD
+[Unreleased]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.4...HEAD
+[0.0.1-dev.4]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.3...v0.0.1-dev.4
 [0.0.1-dev.3]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.2...v0.0.1-dev.3
 [0.0.1-dev.2]: https://github.com/MRParagMS/rooq/compare/v0.0.1-dev.1...v0.0.1-dev.2
 [0.0.1-dev.1]: https://github.com/MRParagMS/rooq/releases/tag/v0.0.1-dev.1

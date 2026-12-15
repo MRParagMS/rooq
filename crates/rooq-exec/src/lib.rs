@@ -70,6 +70,7 @@ mod exec_rel;
 pub mod json;
 mod lifecycle;
 pub mod links;
+pub mod logging;
 pub mod observe;
 pub mod ops;
 pub mod privacy;
@@ -87,6 +88,7 @@ pub use dsl::{
 pub use exec::DslContext;
 pub use exec_rel::{Insert, Save, SaveElements, SaveRelation};
 pub use links::{ElementHandle, LinkHandle, MapHandle, PendingLinks};
+pub use logging::{LogConfig, SqlLogging};
 pub use observe::{Metrics, QueryEvent, QueryObserver, QueryRecorder, QueryShape};
 pub use ops::{
     AdvisoryLock, AuditEntry, ClassSettings, Count, CountResult, DomainEvent, Durability,

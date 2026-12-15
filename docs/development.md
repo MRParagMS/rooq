@@ -156,7 +156,7 @@ All published crates share one version, set once in the workspace `Cargo.toml`.
    cargo package --workspace --exclude rooq-doc-schema
    ```
 
-6. Commit, tag (`git tag v0.0.1-dev.3`) and push the tag.
+6. Commit, tag (`git tag v0.0.1-dev.4`) and push the tag.
 7. Publish. Cargo publishes the crates in dependency order:
 
    ```sh

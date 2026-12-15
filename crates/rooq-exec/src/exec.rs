@@ -24,6 +24,7 @@ use deadpool_postgres::{Manager, ManagerConfig, Object, Pool, RecyclingMethod};
 use postgres_types::ToSql;
 use tokio::sync::Mutex;
 use tokio_postgres::{NoTls, Row};
+use tracing::Instrument;
 
 use crate::dsl::{Bind, Delete, Select, SelectFrom, SelectList, Table, Update};
 use crate::entity::{Entity, KeyValue, NewRow, PatchRow};
@@ -106,6 +107,8 @@ pub struct DslContext {
     pub(crate) inflight: Arc<crate::runtime::Inflight>,
     /// Observer and slow-query threshold.
     pub(crate) observe: Option<Arc<crate::observe::Observe>>,
+    /// What logs and spans carry, and the slow thresholds.
+    pub(crate) logging: Arc<crate::logging::LogConfig>,
     /// This context runs on a replica pool, for observers.
     pub(crate) on_replica_pool: bool,
     /// The call site captured by `labeled` / `here` (`#[track_caller]`).
@@ -167,6 +170,7 @@ impl DslContext {
             pooler: crate::runtime::PoolerMode::Session,
             inflight: Arc::default(),
             observe: None,
+            logging: Arc::default(),
             on_replica_pool: false,
             src: None,
             schema_map: Arc::default(),
@@ -466,9 +470,11 @@ impl DslContext {
     async fn checkout(&self, pool: &Pool) -> Result<Object> {
         let start = std::time::Instant::now();
         let r = Self::pooled(pool).await;
+        let wait = start.elapsed();
         if let Some(o) = self.observer() {
-            o.on_pool_wait(start.elapsed());
+            o.on_pool_wait(wait);
         }
+        crate::logging::checkout_finished(self, pool, wait, r.as_ref().err());
         r
     }
 
@@ -615,11 +621,15 @@ impl DslContext {
     /// ```
     pub async fn query(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>> {
         let sql = &*self.labeled_sql(sql);
+        let span = crate::logging::statement_span(self, sql);
         let start = std::time::Instant::now();
-        let r = self.query_inner(sql, params).await;
+        let r = self.query_inner(sql, params).instrument(span.clone()).await;
+        let elapsed = start.elapsed();
+        let rows = r.as_ref().ok().map(|v| v.len() as u64);
+        crate::logging::statement_finished(self, &span, sql, elapsed, rows, r.as_ref().err());
         if self.observe.is_some() {
-            let rows = r.as_ref().ok().map(|v| v.len() as u64);
-            self.observe_query(sql, start.elapsed(), rows, r.as_ref().err())
+            self.observe_query(sql, elapsed, rows, r.as_ref().err())
+                .instrument(span)
                 .await;
         }
         r
@@ -710,11 +720,15 @@ impl DslContext {
     /// ```
     pub async fn execute(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<u64> {
         let sql = &*self.labeled_sql(sql);
+        let span = crate::logging::statement_span(self, sql);
         let start = std::time::Instant::now();
-        let r = self.execute_inner(sql, params).await;
+        let r = self.execute_inner(sql, params).instrument(span.clone()).await;
+        let elapsed = start.elapsed();
+        let rows = r.as_ref().ok().copied();
+        crate::logging::statement_finished(self, &span, sql, elapsed, rows, r.as_ref().err());
         if self.observe.is_some() {
-            let rows = r.as_ref().ok().copied();
-            self.observe_query(sql, start.elapsed(), rows, r.as_ref().err())
+            self.observe_query(sql, elapsed, rows, r.as_ref().err())
+                .instrument(span)
                 .await;
         }
         r
@@ -789,10 +803,13 @@ impl DslContext {
             mapped = crate::runtime::map_schemas(sql, &self.schema_map);
             mapped.as_str()
         };
-        match &self.exec {
-            Executor::Pool(pool) => Ok(Self::pooled(pool).await?.batch_execute(sql).await?),
+        let start = std::time::Instant::now();
+        let r: Result<()> = match &self.exec {
+            Executor::Pool(pool) => async { Ok(Self::pooled(pool).await?.batch_execute(sql).await?) }.await,
             Executor::Tx { conn, .. } => Ok(conn.lock().await.batch_execute(sql).await?),
-        }
+        };
+        crate::logging::batch_finished(self, sql, start.elapsed(), r.as_ref().err());
+        r
     }
 
     /// Runs `f` with a dedicated pooled connection, outside any transaction.
@@ -889,12 +906,19 @@ impl DslContext {
     {
         match &self.exec {
             Executor::Pool(pool) => {
-                let obj = self.checkout(pool).await?;
-                let token = obj.cancel_token();
-                let conn = Arc::new(Mutex::new(obj));
-                let guard = crate::runtime::TxGuard::new(conn.clone(), token, &self.inflight);
-                let r = self.run_tx(conn, f).await;
-                guard.finish();
+                let log = crate::logging::TxLog::begin(self);
+                let r = async {
+                    let obj = self.checkout(pool).await?;
+                    let token = obj.cancel_token();
+                    let conn = Arc::new(Mutex::new(obj));
+                    let guard = crate::runtime::TxGuard::new(conn.clone(), token, &self.inflight);
+                    let r = self.run_tx(conn, f).await;
+                    guard.finish();
+                    r
+                }
+                .instrument(log.span.clone())
+                .await;
+                log.finish(self, &r);
                 r
             }
             Executor::Tx {
@@ -918,12 +942,14 @@ impl DslContext {
                     Ok(v) => {
                         ctx.batch_execute(&format!("RELEASE SAVEPOINT {name}"))
                             .await?;
+                        crate::logging::savepoint_finished(depth, true, None);
                         Ok(v)
                     }
                     Err(e) => {
                         let _ = ctx
                             .batch_execute(&format!("ROLLBACK TO SAVEPOINT {name}"))
                             .await;
+                        crate::logging::savepoint_finished(depth, false, Some(&e));
                         Err(e)
                     }
                 }

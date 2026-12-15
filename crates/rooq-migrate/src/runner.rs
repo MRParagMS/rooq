@@ -379,16 +379,21 @@ pub async fn apply_with(
             }
             let started = Instant::now();
             let context = format!("migration {}", m.label());
+            let label = m.label();
+            let fail = |e: MigrateError| log_failed(&label, started, e);
             let record = "INSERT INTO public.rooq_schema_migrations (version, name, checksum, execution_ms) VALUES ($1, $2, $3, $4)";
             if m.no_transaction() {
-                execute_migration(client, &m.up_sql, &context).await?;
+                execute_migration(client, &m.up_sql, &context).await.map_err(fail)?;
                 let ms = started.elapsed().as_millis() as i64;
-                client.execute(record, &[&m.version, &m.name, &m.checksum, &ms]).await?;
+                client
+                    .execute(record, &[&m.version, &m.name, &m.checksum, &ms])
+                    .await
+                    .map_err(|e| fail(e.into()))?;
             } else {
                 // The history row commits with the migration itself.
                 let mut attempt = 0;
                 loop {
-                    client.batch_execute("BEGIN").await?;
+                    client.batch_execute("BEGIN").await.map_err(|e| fail(e.into()))?;
                     let r = async {
                         if let Some(lt) = retry.lock_timeout {
                             client
@@ -406,26 +411,100 @@ pub async fn apply_with(
                     .await;
                     match r {
                         Ok(()) => {
-                            client.batch_execute("COMMIT").await?;
+                            client.batch_execute("COMMIT").await.map_err(|e| fail(e.into()))?;
                             break;
                         }
                         Err(e) => {
                             let _ = client.batch_execute("ROLLBACK").await;
                             if retry.lock_timeout.is_some() && attempt < retry.retries && is_lock_timeout(&e) {
-                                tokio::time::sleep(retry.backoff * 2u32.pow(attempt)).await;
+                                let backoff = retry.backoff * 2u32.pow(attempt);
                                 attempt += 1;
+                                tracing::event!(
+                                    name: "rooq.migration.lock_retry",
+                                    target: "rooq::migrate",
+                                    tracing::Level::WARN,
+                                    migration = %label,
+                                    attempt,
+                                    retries = retry.retries,
+                                    backoff_ms = backoff.as_millis() as u64,
+                                    "migration {{migration}} hit lock_timeout; retry {{attempt}} of {{retries}} in {{backoff_ms}} ms"
+                                );
+                                tokio::time::sleep(backoff).await;
                                 continue;
                             }
-                            return Err(e);
+                            return Err(fail(e));
                         }
                     }
                 }
             }
-            out.push(m.label());
+            log_done(false, &label, started);
+            out.push(label);
         }
+        tracing::event!(
+            name: "rooq.migrations.done",
+            target: "rooq::migrate",
+            tracing::Level::INFO,
+            applied = out.len(),
+            "{{applied}} migration(s) applied"
+        );
         Ok(out)
     })
     .await
+}
+
+/// Logs a migration that was applied or reverted.
+fn log_done(reverted: bool, label: &str, started: Instant) {
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    if reverted {
+        tracing::event!(
+            name: "rooq.migration.reverted",
+            target: "rooq::migrate",
+            tracing::Level::INFO,
+            migration = label,
+            duration_ms = ms,
+            "migration {{migration}} reverted in {{duration_ms}} ms"
+        );
+    } else {
+        tracing::event!(
+            name: "rooq.migration.applied",
+            target: "rooq::migrate",
+            tracing::Level::INFO,
+            migration = label,
+            duration_ms = ms,
+            "migration {{migration}} applied in {{duration_ms}} ms"
+        );
+    }
+}
+
+/// Logs a failed migration and returns its error. Only the context, the
+/// SQLSTATE and the primary message are logged: the DETAIL of an error can
+/// carry row values, and the statement can carry literals.
+fn log_failed(label: &str, started: Instant, e: MigrateError) -> MigrateError {
+    let (code, message) = match &e {
+        MigrateError::Db(d) | MigrateError::Statement { source: d, .. } => match d.as_db_error() {
+            Some(db) => (db.code().code().to_string(), db.message().to_string()),
+            None => (String::new(), "database client error".to_string()),
+        },
+        MigrateError::Io(io) => (String::new(), format!("i/o error: {}", io.kind())),
+        MigrateError::Shadow(_) => (String::new(), "shadow database error".to_string()),
+        MigrateError::Invalid(m) => (String::new(), m.clone()),
+    };
+    let context = match &e {
+        MigrateError::Statement { context, .. } => context.as_str(),
+        _ => label,
+    };
+    tracing::event!(
+        name: "rooq.migration.failed",
+        target: "rooq::migrate",
+        tracing::Level::ERROR,
+        migration = label,
+        context,
+        db.response.status_code = code.as_str(),
+        error.message = message.as_str(),
+        duration_ms = started.elapsed().as_secs_f64() * 1000.0,
+        "{{context}} failed: {{error.message}} (SQLSTATE {{db.response.status_code}})"
+    );
+    e
 }
 
 /// Reverts the last `steps` applied migrations using their down files.
@@ -470,12 +549,15 @@ pub async fn revert(client: &Client, files: &[Migration], steps: usize) -> Resul
                 MigrateError::Invalid(format!("migration {} has no down file", m.label()))
             })?;
             let context = format!("down migration {}", m.label());
+            let label = m.label();
+            let started = Instant::now();
+            let fail = |e: MigrateError| log_failed(&label, started, e);
             let delete = "DELETE FROM public.rooq_schema_migrations WHERE version = $1";
             if is_no_transaction(down) {
-                execute_migration(client, down, &context).await?;
-                client.execute(delete, &[&m.version]).await?;
+                execute_migration(client, down, &context).await.map_err(fail)?;
+                client.execute(delete, &[&m.version]).await.map_err(|e| fail(e.into()))?;
             } else {
-                client.batch_execute("BEGIN").await?;
+                client.batch_execute("BEGIN").await.map_err(|e| fail(e.into()))?;
                 let r = async {
                     crate::shadow::execute_script(client, down, &context).await?;
                     client.execute(delete, &[&m.version]).await?;
@@ -483,14 +565,15 @@ pub async fn revert(client: &Client, files: &[Migration], steps: usize) -> Resul
                 }
                 .await;
                 match r {
-                    Ok(()) => client.batch_execute("COMMIT").await?,
+                    Ok(()) => client.batch_execute("COMMIT").await.map_err(|e| fail(e.into()))?,
                     Err(e) => {
                         let _ = client.batch_execute("ROLLBACK").await;
-                        return Err(e);
+                        return Err(fail(e));
                     }
                 }
             }
-            out.push(m.label());
+            log_done(true, &label, started);
+            out.push(label);
         }
         Ok(out)
     })
