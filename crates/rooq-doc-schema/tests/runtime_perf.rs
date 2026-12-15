@@ -169,6 +169,15 @@ fn batch_inserts_use_one_statement_for_every_size() {
         assert_eq!(books[1].status, BookStatus::Draft);
         assert_eq!(books[1].tags, vec!["x".to_string()]);
 
+        // Length limits are enforced as on a single insert, not truncated
+        // by the array cast (isbn is varchar(17)).
+        let long = vec![
+            book("isbn-f".into(), Defaultable::Default, Defaultable::Default),
+            book("978-0-441-17271-9-EXTRA".into(), Defaultable::Default, Defaultable::Default),
+        ];
+        let e = ctx.insert_all(long).await.err().expect("a value too long");
+        assert_eq!(e.sqlstate(), Some("22001"), "{e:?}");
+
         // Constraint errors still come back from a batch.
         let dup = vec![
             book("isbn-e".into(), Defaultable::Default, Defaultable::Default),

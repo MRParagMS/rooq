@@ -74,7 +74,7 @@ Several rows are sent as one array per column, so the statement is the same for 
 and is prepared only once:
 
 ```sql
-INSERT INTO public.books (isbn, title, author_id, status) SELECT * FROM unnest($1::varchar(17)[], $2::text[], $3::bigint[], $4::public.book_status[]) RETURNING …
+INSERT INTO public.books (isbn, title, author_id, status) SELECT * FROM unnest($1::varchar[], $2::text[], $3::bigint[], $4::public.book_status[]) RETURNING …
 ```
 
 A column that is `Defaultable::Default` in every row is left out, so the database fills it in. When a

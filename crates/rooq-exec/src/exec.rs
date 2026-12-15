@@ -2115,9 +2115,31 @@ fn unnest_columns<'a>(
         if lower.ends_with(']') || lower.contains("serial") || lower.contains(" to ") {
             return None;
         }
-        out.push((ci, ty, ValueArray(values.into_iter().flatten().collect())));
+        out.push((ci, without_typmod(&ty), ValueArray(values.into_iter().flatten().collect())));
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// `ty` without its type modifiers: `varchar(17)` → `varchar`,
+/// `numeric(10, 2)` → `numeric`, `timestamp(3) with time zone` →
+/// `timestamp with time zone`.
+///
+/// The `unnest` arrays are cast to this, not to the column's full type: an
+/// explicit cast to `varchar(n)`, `char(n)` or `bit(n)` silently truncates,
+/// where storing into the column rejects a value that is too long (22001), as
+/// a single-row insert does.
+fn without_typmod(ty: &str) -> String {
+    let mut out = String::with_capacity(ty.len());
+    let mut depth = 0u32;
+    for ch in ty.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Borrowed values bound as one PostgreSQL array (binary format), like
@@ -2291,4 +2313,19 @@ pub fn warm_statements(meta: &'static crate::meta::EntityMeta) -> Vec<String> {
         );
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_typmod;
+
+    #[test]
+    fn without_typmod_keeps_the_base_type() {
+        assert_eq!(without_typmod("varchar(17)"), "varchar");
+        assert_eq!(without_typmod("numeric(10, 2)"), "numeric");
+        assert_eq!(without_typmod("character(3)"), "character");
+        assert_eq!(without_typmod("timestamp(3) with time zone"), "timestamp with time zone");
+        assert_eq!(without_typmod("public.book_status"), "public.book_status");
+        assert_eq!(without_typmod("text"), "text");
+    }
 }
