@@ -50,3 +50,12 @@ quote = "1"
 proc-macro2 = "1"
 heck = "0.5"
 trybuild = "1"
+
+# Debug builds: line numbers for this workspace's code (enough for panic
+# backtraces), no debug info for dependencies. Full debug info made target/
+# grow to tens of GB across the many test binaries.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
